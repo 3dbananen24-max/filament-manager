@@ -40,8 +40,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/Filament-Manager.exe filament.ico \
-            --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)" \
-            --notes "Automatisch gebaut aus Commit ${GITHUB_SHA::7}. Einfach Filament-Manager.exe herunterladen und starten - Python wird nicht benötigt." \
-            --latest
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/Filament-Manager.exe filament.ico --clobber
+            gh release edit latest --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)"
+          else
+            gh release create latest dist/Filament-Manager.exe filament.ico \
+              --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)" \
+              --notes "PC: Filament-Manager.exe herunterladen und starten (Python wird nicht benötigt). Handy: Filament-Manager.apk auf dem Android-Handy installieren." \
+              --latest
+          fi

@@ -1,0 +1,48 @@
+name: Android-App bauen
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: APK bauen
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "1.${{ github.run_number }}"
+        run: gradle -p android assembleRelease --no-daemon
+
+      - name: APK in den Download-Bereich legen
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Filament-Manager.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Filament-Manager.apk --clobber
+          else
+            gh release create latest Filament-Manager.apk --title "Filament-Manager (neueste Version)" --notes "Android-App" --latest
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Filament-Manager-APK
+          path: Filament-Manager.apk

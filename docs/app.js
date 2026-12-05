@@ -464,7 +464,11 @@ setInterval(() => { if (document.visibilityState === "visible") sync(); }, 20000
 window.__fm = { mergeDocs, recompute };   // für automatische Tests
 
 // ------------------------------------------------------------------ Start
-function startApp() { $("#login").hidden = true; $("#app").hidden = false; recompute(doc); render(); }
+function startApp() {
+  $("#login").hidden = true; $("#app").hidden = false;
+  if (navigator.userAgent.includes("FilamentApp")) $("#installCard").hidden = true;   // läuft schon als App
+  recompute(doc); render();
+}
 (function boot() {
   const m = location.hash.match(/u=([^&]+)&k=([^&]+)/);    // Handy-Link aus dem PC-Programm
   if (m) {
