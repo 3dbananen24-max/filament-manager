@@ -75,9 +75,9 @@ function recompute(d) {
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
 let snap = LS.get("snap", {});
 let snapExtra = LS.get("snapExtra", "");
-const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150 }, LS.get("settings", {}));
+const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.get("settings", {}));
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
-let ui = { view: "lager", filter: "alle", q: "" };
+let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
 const extraHash = () => stable([doc.memory || {}, doc.custom_brands || []]);
 function takeSnap() {
@@ -134,6 +134,7 @@ function remember(sp) {
   for (const [g, k] of [["empty", "empty_g"], ["net", "net_g"], ["diameter", "diameter"]])
     if (sp[k]) { inc(g, b, f(sp[k])); inc(g, "*", f(sp[k])); }
   if (sp.color_name && sp.color) (mem.color ||= {})[sp.color_name.trim().toLowerCase()] = sp.color;
+  for (const [g, k] of [["tn", "temp_nozzle"], ["tb", "temp_bed"]]) if (sp[k]) { inc(g, `${b}|${m}`, f(sp[k])); inc(g, m, f(sp[k])); }
 }
 function top(group, key) {
   let g = (doc.memory || {})[group] || {};
@@ -144,6 +145,52 @@ function top(group, key) {
 const byUsage = (vals, group) => { const c = (doc.memory || {})[group] || {}; return [...vals].sort((a, b) => (c[b] || 0) - (c[a] || 0)); };
 const allBrands = () => byUsage([...new Set([...BRANDS, ...(doc.custom_brands || []), ...doc.spools.map((s) => s.brand).filter(Boolean)])].sort((a, b) => a.localeCompare(b, "de", { sensitivity: "base" })), "brand");
 const locations = () => byUsage([...new Set(["im Drucker", ...doc.spools.map((s) => s.location).filter(Boolean)])], "location");
+
+// ------------------------------------------------------------------ Kallax-Regal, Einkauf, Erfolge (wie PC)
+const KCOLS = "ABCD", KROWS = 3;
+const FAECHER = []; for (let r = 1; r <= KROWS; r++) for (const c of KCOLS) FAECHER.push(c + r);
+const fachSpools = (f) => doc.spools.filter((s) => s.fach === f && s.remaining_g > 0);
+function suggestFach(material, exclude) {
+  const mat = (material || "").toUpperCase().split(" ")[0];
+  let best = null, bs = null;
+  for (const f of FAECHER) {
+    const inside = fachSpools(f).filter((s) => s !== exclude);
+    if (inside.length >= settings.cap) continue;
+    const same = inside.filter((s) => mat && (s.material || "").toUpperCase().startsWith(mat)).length;
+    const sc = [same ? -same : 1, inside.length, FAECHER.indexOf(f)];
+    if (!bs || sc[0] < bs[0] || (sc[0] === bs[0] && (sc[1] < bs[1] || (sc[1] === bs[1] && sc[2] < bs[2])))) { best = f; bs = sc; }
+  }
+  return best;
+}
+function shoppingList() {
+  const need = {}, groups = new Map();
+  for (const q of doc.queue || []) need[q.spool_uid] = (need[q.spool_uid] || 0) + q.grams;
+  for (const s of doc.spools) {
+    const k = [s.brand || "", s.material || "", s.color_name || s.color || ""].join("|");
+    const g = groups.get(k) || { name: [s.brand, s.material, s.color_name].filter(Boolean).join(" "), rest: 0, need: 0, price: s.price || 0 };
+    g.rest += s.remaining_g; g.need += need[s.uid] || 0; groups.set(k, g);
+  }
+  return [...groups.values()].filter((g) => g.rest - g.need < settings.low).sort((a, b) => a.name.localeCompare(b.name));
+}
+function achievements() {
+  const h = doc.history, sp = doc.spools, n = h.length, g = h.reduce((a, x) => a + (x.grams || 0), 0);
+  const mats = new Set(h.map((x) => (x.material || "").toUpperCase().split(" ")[0]).filter(Boolean));
+  const cols = new Set(h.map((x) => ((doc.spools.find((s) => s.uid === x.spool_uid) || {}).color_name || "").toLowerCase()).filter(Boolean));
+  const longest = Math.max(0, ...h.map((x) => x.hours || 0));
+  const alive = sp.filter((s) => s.remaining_g > 0);
+  const cost = h.reduce((a, x) => a + (x.cost_material || 0) + (x.cost_power || 0), 0);
+  return [
+    ["Erster Druck", "Einen Druck gebucht", n >= 1, `${n}/1`], ["Fleißige Ente", "10 Drucke", n >= 10, `${n}/10`],
+    ["Druck-Maschine", "100 Drucke", n >= 100, `${n}/100`], ["Erstes Kilo", "1 kg verdruckt", g >= 1000, fmtG(g)],
+    ["Fünf Kilo", "5 kg verdruckt", g >= 5000, fmtG(g)], ["Zehn Kilo verdruckt", "10 kg verdruckt", g >= 10000, fmtG(g)],
+    ["Regenbogen", "5 verschiedene Farben", cols.size >= 5, `${cols.size}/5`], ["Materialprofi", "3 Materialien", mats.size >= 3, `${mats.size}/3`],
+    ["Nachtschicht", "Druck über 10 Stunden", longest >= 10, ""], ["Sammler", "10 Spulen im Lager", alive.length >= 10, `${alive.length}/10`],
+    ["Ordnung muss sein", "Alle Spulen im Regal", alive.length >= 3 && alive.every((s) => s.fach), ""],
+    ["Spar-Ente", "Ø unter 1 € pro Druck", n >= 10 && cost / n < 1, ""], ["Pechvogel", "Ersten Fehldruck erfasst", h.some((x) => x.failed), ""],
+    ["Trockenmeister", "Eine Spule getrocknet", sp.some((s) => s.dried), ""],
+  ];
+}
+const byUid = (u) => doc.spools.find((s) => s.uid === u);
 
 // ------------------------------------------------------------------ Cloud (Supabase REST)
 async function api(method, path, body, useAuth = true, extra = {}) {
@@ -213,7 +260,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
   try {
     takeTokens(await api("POST", "/auth/v1/token?grant_type=password", { email: cfg.email, password: $("#lPw").value }, false));
     $("#lPw").value = "";
-    startApp(); sync();
+    startApp(); sync().then(() => openFromHash());
   } catch (err) { auth = null; LS.del("auth"); $("#lErr").textContent = err.message; }
 });
 function logout() {
@@ -231,7 +278,7 @@ function render() {
   const low = sp.filter((s) => s.remaining_g > 0 && s.remaining_g < settings.low).length;
   $("#hTotal").textContent = fmtG(total);
   $("#hSub").textContent = `${sp.length} Spulen` + (sealed ? ` · ${sealed} eingeschweißt` : "") + (low ? ` · ${low} fast leer` : "");
-  renderList(); renderHist(); renderStats(); renderMore();
+  renderList(); renderRegal(); renderPlan(); renderHist(); renderStats(); renderMore();
 }
 
 function renderList() {
@@ -266,12 +313,51 @@ function renderList() {
   }).join("");
 }
 
+function renderRegal() {
+  const q = ui.rq.trim().toLowerCase();
+  const match = (s) => q && `${label(s)} ${s.note || ""}`.toLowerCase().includes(q);
+  const hits = new Set(doc.spools.filter((s) => s.remaining_g > 0 && match(s)).map((s) => s.fach));
+  $("#kgrid").innerHTML = FAECHER.map((f) => {
+    const inside = fachSpools(f), n = inside.length, full = n >= settings.cap;
+    return `<button class="kcell${hits.has(f) ? " hit" : ""}${ui.fach === f ? " sel" : ""}" data-fach="${f}">
+      <span class="kh">${f}<span>${n}/${settings.cap}</span></span>
+      <span class="kdots">${inside.map((s) => `<i style="background:${esc(s.color)}"${q && !match(s) ? ' class="dim"' : ""}></i>`).join("")}</span>
+      <span class="kbar"><b class="${full ? "full" : ""}" style="width:${Math.min(100, (100 * n) / settings.cap)}%"></b></span></button>`;
+  }).join("");
+  const loose = doc.spools.filter((s) => s.remaining_g > 0 && !FAECHER.includes(s.fach)).length;
+  const found = [...hits].filter(Boolean).sort();
+  $("#kinfo").textContent = (q ? (found.length ? `Gefunden in: ${found.join(", ")} · ` : "Nicht im Regal gefunden · ") : "") + (loose ? `${loose} Spule(n) ohne Fach` : "Alle Spulen haben ein Fach");
+  const d = $("#kdetail");
+  if (!ui.fach) { d.hidden = true; return; }
+  const inside = fachSpools(ui.fach), free = settings.cap - inside.length;
+  d.hidden = false;
+  d.innerHTML = `<h2>Fach ${ui.fach}</h2><div class="m">${inside.length} von ${settings.cap} belegt · ${free > 0 ? free + " frei" : "voll"}</div>` +
+    (inside.map((s) => `<div class="row" data-id="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}</div><div class="x">${fmtG(s.remaining_g)}</div></div>`).join("") || `<div class="m" style="margin-top:8px">Leer.</div>`) +
+    `<div class="acts"><button class="btn wide" data-move="${ui.fach}">Spule hierher legen …</button></div>`;
+}
+
+function renderPlan() {
+  const left = Object.fromEntries(doc.spools.map((s) => [s.uid, s.remaining_g]));
+  const q = doc.queue || [];
+  $("#queue").innerHTML = q.length ? q.map((x) => {
+    const s = byUid(x.spool_uid); left[x.spool_uid] = (left[x.spool_uid] || 0) - x.grams;
+    const ok = left[x.spool_uid] >= 0;
+    return `<div class="row"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
+      <div><b>${esc(x.name)}</b><br><small class="m">${esc(s ? label(s) : "(gelöscht)")} · ${fmtG(x.grams)}${x.hours ? " · " + fmtH(x.hours) : ""}</small><br>
+      <small class="${ok ? "good" : "bad"}">${ok ? "✓ reicht" : "⚠ fehlen " + fmtG(-left[x.spool_uid])}</small></div>
+      <div class="x"><button class="btn pri mini" data-qdone="${esc(x.uid)}">Gedruckt</button><br><button class="btn mini del" style="margin-top:4px" data-qdel="${esc(x.uid)}">✕</button></div></div>`;
+  }).join("") : `<div class="m" style="margin-top:8px">Keine geplanten Drucke. Mit „+ Planen“ eintragen – die App prüft, ob das Filament reicht.</div>`;
+  const items = shoppingList();
+  $("#shop").innerHTML = items.length ? items.map((g) => `<div class="row"><div>☐ <b>${esc(g.name)}</b><br><small class="m">nur noch ${fmtG(Math.max(g.rest, 0))}${g.need ? ", Warteschlange braucht " + fmtG(g.need) : ""}${g.price ? " · zuletzt " + fmtEur(g.price) : ""}</small></div></div>`).join("")
+    : `<div class="m" style="margin-top:8px">Alles da – nichts zu kaufen. 🎉</div>`;
+}
+
 function renderHist() {
   const h = doc.history;
   const g = h.reduce((a, x) => a + x.grams, 0), c = h.reduce((a, x) => a + (x.cost_material || 0) + (x.cost_power || 0), 0);
   $("#histHead").textContent = `${h.length} Drucke · ${fmtG(g)} · ${fmtEur(c)}`;
   $("#hist").innerHTML = h.length ? h.slice(0, 200).map((x) => `<div class="hist">
-      <div><b>${esc(x.name || "Druck")}</b><br><small>${esc(x.date || "")} · ${esc(x.spool || "")}${x.hours ? " · " + fmtH(x.hours) : ""}</small></div>
+      <div><b>${x.failed ? '<span class="bad">✗ Fehldruck:</span> ' : ""}${esc(x.name || "Druck")}</b><br><small>${esc(x.date || "")} · ${esc(x.spool || "")}${x.hours ? " · " + fmtH(x.hours) : ""}</small></div>
       <div class="x"><b>${fmtG(x.grams)}</b><br><button class="btn" style="padding:4px 10px;min-height:0;font-size:13px" data-undo="${esc(x.uid)}">Rückgängig</button></div></div>`).join("")
     : `<div class="emptyhint">Noch keine Drucke gebucht.</div>`;
 }
@@ -294,12 +380,19 @@ function renderStats() {
   $("#mbar").innerHTML = months.map(([k]) => `<div style="height:${(100 * per[k]) / mx}%" title="${fmtG(per[k])}"></div>`).join("");
   $("#mlab").innerHTML = months.map(([, l]) => `<span>${l}</span>`).join("");
   const items = Object.entries(mats).sort((a, b) => b[1] - a[1]).slice(0, 8), mm = Math.max(1, ...items.map((i) => i[1]));
+  const cols = new Map();
+  for (const x of h) { const s = byUid(x.spool_uid) || {}; const k = (s.color_name || "?") + "|" + (s.color || "#888"); cols.set(k, (cols.get(k) || 0) + x.grams); }
+  const ci = [...cols.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6), cm = Math.max(1, ...ci.map((i) => i[1]));
+  $("#cols").innerHTML = ci.length ? ci.map(([k, v]) => { const [n, c] = k.split("|"); return `<div style="margin:8px 0"><div style="display:flex;align-items:center;gap:8px"><span class="dot" style="width:18px;height:18px;border-width:1px;background:${esc(c)}"></span><span>${esc(n)}</span><span style="margin-left:auto;color:var(--muted)">${fmtG(v)}</span></div><div class="bar" style="margin-top:4px"><i style="width:${(100 * v) / cm}%;background:${esc(c)}"></i></div></div>`; }).join("") : `<div class="m">–</div>`;
+  const ach = achievements();
+  $("#achHead").textContent = `Erfolge ${ach.filter((a) => a[2]).length}/${ach.length}`;
+  $("#ach").innerHTML = ach.map(([t, d, ok, p]) => `<div class="${ok ? "" : "off"}"><span class="st">${ok ? "★" : "☆"}</span><b>${esc(t)}</b>${esc(d)}${!ok && p ? ` (${esc(p)})` : ""}</div>`).join("");
   $("#mats").innerHTML = items.length ? items.map(([m, v]) => `<div style="margin:8px 0"><div style="display:flex"><span>${esc(m)}</span><span style="margin-left:auto;color:var(--muted)">${fmtG(v)}</span></div><div class="bar" style="margin-top:4px"><i style="width:${(100 * v) / mm}%"></i></div></div>`).join("") : `<div class="m">–</div>`;
 }
 
 function renderMore() {
   $("#acct").innerHTML = auth ? `Angemeldet als <b>${esc(auth.email || "")}</b>` : "";
-  $("#sW").value = settings.watts; $("#sKwh").value = String(settings.kwh).replace(".", ","); $("#sLow").value = settings.low;
+  $("#sCap").value = settings.cap; $("#sW").value = settings.watts; $("#sKwh").value = String(settings.kwh).replace(".", ","); $("#sLow").value = settings.low;
 }
 
 // ------------------------------------------------------------------ Bottom-Sheets
@@ -318,11 +411,17 @@ function spoolSheet(s) {
       <button class="btn" data-a="seal">${s.sealed ? "Als geöffnet markieren" : "Als eingeschweißt markieren"}</button>
       <button class="btn" data-a="edit">Bearbeiten</button>
       <button class="btn" data-a="dup">Duplizieren</button>
-      <button class="btn del" data-a="del">Löschen</button>
-    </div>`);
+      <button class="btn" data-a="regal">Im Regal zeigen</button>
+      <button class="btn" data-a="plan">Druck planen</button>
+      <button class="btn del wide" data-a="del">Löschen</button>
+    </div>
+    <h3 style="font-size:16px;margin-top:16px">Letzte Drucke</h3>
+    ${doc.history.filter((x) => x.spool_uid === s.uid).slice(0, 5).map((x) => `<div class="row"><div>${x.failed ? '<span class="bad">✗</span> ' : ""}${esc(x.name)}<br><small class="m">${esc(x.date || "")}</small></div><div class="x">${fmtG(x.grams)}</div></div>`).join("") || '<div class="m">Noch keine Drucke mit dieser Spule.</div>'}`);
   $("#sheet").onclick = (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
     if (a === "use") useSheet(s);
+    else if (a === "plan") useSheet(s, { plan: true });
+    else if (a === "regal") { closeSheet(); ui.fach = s.fach || null; ui.rq = s.color_name || ""; $("#rq").value = ui.rq; go("regal"); renderRegal(); }
     else if (a === "weigh") weighSheet(s);
     else if (a === "edit") editSheet(s);
     else if (a === "dried") { s.dried = today(); if (s.sealed) { s.sealed = false; s.opened = today(); } closeSheet(); commit(); toast("Als heute getrocknet markiert"); }
@@ -336,30 +435,47 @@ function spoolSheet(s) {
 const nextId = () => { const i = Math.max(doc.next_id || 1, Math.max(0, ...doc.spools.map((s) => s.id)) + 1); doc.next_id = i + 1; return i; };
 const setRest = (s, g) => { s.base_g = g; s.base_time = nowMs(); s.remaining_g = g; };
 
-function useSheet(pre) {
+function useSheet(pre, opt = {}) {
   const avail = doc.spools.filter((s) => s.remaining_g > 0 || s === pre);
-  openSheet(`<h3>Verbrauch buchen</h3>
+  const plan = !!opt.plan, info = opt.info || {};
+  openSheet(`<h3>${plan ? "Druck planen" : "Verbrauch buchen"}</h3>
     <label class="f">Spule<select id="uS">${avail.map((s) => `<option value="${s.id}"${s === pre ? " selected" : ""}>${esc(label(s))} (${fmtG(s.remaining_g)}${s.sealed ? " · eingeschweißt" : ""})</option>`).join("")}</select></label>
     <label class="f">Druck / Modell<input id="uN" placeholder="z. B. Nest-Hub-Halter"></label>
     <label class="f">Verbrauch (g)<input id="uG" inputmode="decimal" placeholder="aus dem Slicer"></label>
     <div class="row2"><label class="f">Stunden<input id="uH" inputmode="numeric" placeholder="0"></label><label class="f">Minuten<input id="uM" inputmode="numeric" placeholder="0"></label></div>
+    ${plan ? "" : `<label class="check"><input type="checkbox" id="uF"> Fehldruck / abgebrochen bei <input id="uP" inputmode="numeric" value="50" style="width:64px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--field)"> %</label>`}
     <div class="info" id="uI"></div>
-    <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">Buchen</button></div>`);
-  const upd = () => {
-    const s = byId(+$("#uS").value), g = num($("#uG").value, 0), h = num($("#uH").value, 0) + num($("#uM").value, 0) / 60;
-    const mat = g * ppg(s), pow = (h * settings.watts / 1000) * settings.kwh, rest = s.remaining_g - g;
-    $("#uI").innerHTML = `Material ${fmtEur(mat)} + Strom ${fmtEur(pow)} = <b>${fmtEur(mat + pow)}</b><br>Danach Rest: ${fmtG(Math.max(rest, 0))}${rest < 0 ? " ⚠ reicht nicht!" : ""}${s.sealed ? "<br>Spule wird als geöffnet markiert." : ""}`;
+    <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">${plan ? "In Warteschlange" : "Buchen"}</button></div>`);
+  if (info.name) $("#uN").value = info.name;
+  if (info.grams) $("#uG").value = String(+info.grams.toFixed(1)).replace(".", ",");
+  if (info.hours) { const m = Math.round(info.hours * 60); $("#uH").value = Math.floor(m / 60); $("#uM").value = m % 60; }
+  const vals = () => {
+    let g = num($("#uG").value, 0), h = num($("#uH").value, 0) + num($("#uM").value, 0) / 60;
+    const failed = !plan && $("#uF").checked, pct = Math.max(0, Math.min(100, num($("#uP") ? $("#uP").value : 100, 100)));
+    if (failed) { g = (g * pct) / 100; h = (h * pct) / 100; }
+    return { g, h, failed, pct };
   };
-  ["#uS", "#uG", "#uH", "#uM"].forEach((k) => $(k).addEventListener("input", upd)); upd();
+  const upd = () => {
+    const s = byId(+$("#uS").value), { g, h, failed } = vals();
+    const mat = g * ppg(s), pow = (h * settings.watts / 1000) * settings.kwh, rest = s.remaining_g - g;
+    $("#uI").innerHTML = (failed ? `Fehldruck – es werden nur <b>${fmtG(g)}</b> abgezogen.<br>` : "") + `Material ${fmtEur(mat)} + Strom ${fmtEur(pow)} = <b>${fmtEur(mat + pow)}</b><br>Danach Rest: ${fmtG(Math.max(rest, 0))}${rest < 0 ? " ⚠ reicht nicht!" : ""}${s.sealed ? "<br>Spule wird als geöffnet markiert." : ""}`;
+  };
+  ["#uS", "#uG", "#uH", "#uM", "#uF", "#uP"].forEach((k) => $(k) && $(k).addEventListener("input", upd)); upd();
   $("#sheet").onclick = (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
     if (a === "x") return closeSheet();
-    const s = byId(+$("#uS").value), g = num($("#uG").value, 0), h = num($("#uH").value, 0) + num($("#uM").value, 0) / 60;
-    if (g <= 0) return toast("Bitte Gramm eingeben");
+    const s = byId(+$("#uS").value), { g, h, failed, pct } = vals();
+    if (g <= 0 && !failed) return toast("Bitte Gramm eingeben");
+    if (plan) {
+      (doc.queue ||= []).push({ uid: newUid(), t: nowMs(), name: $("#uN").value.trim() || "Druck", grams: g, hours: h, spool_uid: s.uid });
+      closeSheet(); commit(); return toast("In die Warteschlange eingetragen");
+    }
+    if (opt.queueUid) doc.queue = (doc.queue || []).filter((x) => x.uid !== opt.queueUid);
     if (s.sealed) { s.sealed = false; s.opened = today(); }
     const d = new Date();
     doc.history.unshift({ uid: newUid(), t: nowMs(), name: $("#uN").value.trim() || "Druck", grams: g, hours: h,
       cost_material: +(g * ppg(s)).toFixed(4), cost_power: +((h * settings.watts / 1000) * settings.kwh).toFixed(4), file: "",
+      failed, pct: failed ? pct : 100,
       spool_id: s.id, spool_uid: s.uid, spool: label(s), material: s.material || "",
       date: `${today()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` });
     closeSheet(); commit();
@@ -394,11 +510,15 @@ function editSheet(s) {
   }
   const dl = (id, vals) => `<datalist id="${id}">${vals.map((v) => `<option value="${esc(v)}">`).join("")}</datalist>`;
   const de = (v) => String(v ?? "").replace(".", ",");
-  openSheet(`<h3>${isNew ? "Neue Spule" : "Spule bearbeiten"}</h3>
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  openSheet(`<h3>${isNew ? "Neue Spule" : "Spule bearbeiten"}</h3>${isNew && SR ? `<button type="button" class="btn wide" id="eVoice" style="width:100%;margin:6px 0 2px">🎤 Per Sprache: „Neue Sunlu PETG in Schwarz“</button>` : ""}
     <label class="f">Marke / Hersteller<input id="eB" list="dlB" value="${esc(s.brand)}"></label>${dl("dlB", allBrands())}
     <label class="f">Material<input id="eM" list="dlM" value="${esc(s.material)}"></label>${dl("dlM", byUsage(MATERIALS, "material"))}
     <div class="row2"><label class="f">Farbe (Name)<input id="eC" value="${esc(s.color_name)}"></label><label class="f">Farbmuster<input id="eX" type="color" value="${esc(s.color || "#888888")}"></label></div>
+    <div class="row2"><label class="f">Kallax-Fach<select id="eF"><option value="">–</option>${FAECHER.map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</select></label>
+      <label class="f">&nbsp;<button type="button" class="btn" id="eFs" style="width:100%;margin-top:4px">Fach vorschlagen</button></label></div>
     <label class="f">Lagerort<input id="eL" list="dlL" value="${esc(s.location)}"></label>${dl("dlL", locations())}
+    <div class="row2"><label class="f">Düse (°C)<input id="eTn" inputmode="numeric" value="${esc(s.temp_nozzle || "")}"></label><label class="f">Bett (°C)<input id="eTb" inputmode="numeric" value="${esc(s.temp_bed || "")}"></label></div>
     <div class="row2"><label class="f">Netto neu (g)<input id="eN" inputmode="decimal" value="${de(s.net_g)}"></label><label class="f">Restmenge (g)<input id="eR" inputmode="decimal" value="${de(Math.round(s.remaining_g))}"></label></div>
     <div class="row2"><label class="f">Leerspule (g)<input id="eE" inputmode="decimal" value="${de(s.empty_g)}"></label><label class="f">Preis (€)<input id="eP" inputmode="decimal" value="${de(s.price)}"></label></div>
     <label class="f">Notiz<input id="eO" value="${esc(s.note)}"></label>
@@ -419,6 +539,38 @@ function editSheet(s) {
     if (c && $("#eX").value === autoColor) { $("#eX").value = c; autoColor = c; }
   });
   if (isNew) $("#eN").addEventListener("input", () => { $("#eR").value = $("#eN").value; });
+  const tempMem = () => {
+    const b = $("#eB").value.trim(), m = $("#eM").value.trim();
+    const tn = top("tn", `${b}|${m}`) || top("tn", m), tb = top("tb", `${b}|${m}`) || top("tb", m);
+    if (tn && !$("#eTn").value) $("#eTn").value = tn;
+    if (tb && !$("#eTb").value) $("#eTb").value = tb;
+  };
+  const sugg = () => { const f = suggestFach($("#eM").value, isNew ? null : s); $("#eF").value = f || ""; toast(f ? `Vorschlag: Fach ${f}` : "Alle Fächer voll"); };
+  $("#eFs").addEventListener("click", sugg);
+  $("#eB").addEventListener("change", tempMem); $("#eM").addEventListener("change", tempMem);
+  if (isNew) { tempMem(); if (!s.fach) { const f = suggestFach(s.material, null); if (f) $("#eF").value = f; } }
+  if ($("#eVoice")) $("#eVoice").addEventListener("click", () => {
+    const r = new SR(); r.lang = "de-DE"; r.interimResults = false;
+    $("#eVoice").textContent = "🎤 Ich höre zu …";
+    r.onresult = (ev) => { applyVoice(ev.results[0][0].transcript); };
+    r.onerror = () => toast("Spracheingabe nicht möglich");
+    r.onend = () => { $("#eVoice").textContent = "🎤 Nochmal sprechen"; };
+    r.start();
+  });
+  const applyVoice = (text) => {
+    let t = " " + text.toLowerCase().replace(/[.,!?]/g, " ") + " ";
+    const brand = allBrands().filter((b) => t.includes(" " + b.toLowerCase() + " ")).sort((a, b) => b.length - a.length)[0];
+    const norm = t.replace(/ p l a /g, " pla ").replace(/ pla plus /g, " pla+ ").replace(/ pe tg | pe t g | petg /g, " petg ");
+    const mat = MATERIALS.filter((m) => norm.includes(" " + m.toLowerCase() + " ")).sort((a, b) => b.length - a.length)[0];
+    let rest = norm;
+    for (const w of [brand, mat].filter(Boolean)) rest = rest.replace(" " + w.toLowerCase() + " ", " ");
+    rest = rest.replace(/ (neue|neuer|neu|spule|filament|in|der|die|das|farbe|eine|ein) /g, " ").replace(/ (neue|neuer|neu|spule|filament|in|der|die|das|farbe|eine|ein) /g, " ").trim();
+    if (brand) { $("#eB").value = brand; }
+    if (mat) { $("#eM").value = mat; }
+    if (rest) { const c = rest.split(/\s+/).map((w) => w[0].toUpperCase() + w.slice(1)).join(" "); $("#eC").value = c; $("#eC").dispatchEvent(new Event("input")); }
+    applyMem(); tempMem(); sugg();
+    toast(`Erkannt: ${[brand, mat, rest].filter(Boolean).join(" · ") || text}`);
+  };
   $("#sheet").onclick = (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
     if (a === "x") return closeSheet();
@@ -429,12 +581,56 @@ function editSheet(s) {
     const wasSealed = !!s.sealed;
     Object.assign(s, { brand, material: $("#eM").value.trim(), color_name: $("#eC").value.trim(), color: $("#eX").value,
       location: $("#eL").value.trim(), net_g: net, empty_g: num($("#eE").value, 0), price: num($("#eP").value, 0),
-      note: $("#eO").value.trim(), sealed: $("#eS").checked });
+      note: $("#eO").value.trim(), sealed: $("#eS").checked, fach: $("#eF").value,
+      temp_nozzle: num($("#eTn").value, 0), temp_bed: num($("#eTb").value, 0) });
     if (wasSealed && !s.sealed) s.opened = today();
     if (isNew) { Object.assign(s, { id: nextId(), uid: newUid(), added: today(), opened: "", diameter: s.diameter || 1.75 }); setRest(s, rest); doc.spools.push(s); }
     else if (Math.abs(rest - s.remaining_g) > 0.05) setRest(s, rest);
     remember(s); closeSheet(); commit(); toast(isNew ? `Spule #${s.id} angelegt` : "Gespeichert");
   };
+}
+
+function scanSheet() {
+  if (!("BarcodeDetector" in window) || !navigator.mediaDevices) {
+    return toast("Scannen hier nicht möglich – einfach mit der Kamera-App den QR-Code scannen.");
+  }
+  openSheet(`<h3>QR-Code scannen</h3><div class="m">Halte die Kamera auf das Etikett der Spule.</div><video id="scanVideo" playsinline muted></video>
+    <div class="acts"><button class="btn wide" data-a="x">Abbrechen</button></div>`);
+  let stream = null, timer = null;
+  const stop = () => { clearInterval(timer); if (stream) stream.getTracks().forEach((t) => t.stop()); };
+  $("#sheet").onclick = (e) => { if (e.target.closest("[data-a='x']")) { stop(); closeSheet(); } };
+  $("#sheetBg").addEventListener("click", stop, { once: true });
+  const det = new BarcodeDetector({ formats: ["qr_code"] });
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then((st) => {
+    stream = st; const v = $("#scanVideo"); v.srcObject = st; v.play();
+    timer = setInterval(async () => {
+      try {
+        const codes = await det.detect(v);
+        const m = codes.map((c) => c.rawValue.match(/#s=([0-9a-f]+)/)).find(Boolean);
+        if (m) { stop(); const sp = byUid(m[1]); closeSheet(); if (sp) spoolSheet(sp); else toast("Spule nicht gefunden"); }
+      } catch {}
+    }, 350);
+  }).catch(() => { closeSheet(); toast("Kein Kamera-Zugriff"); });
+}
+function go(view) {
+  ui.view = view;
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x.dataset.v === view));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "v-" + view));
+  $("#fab").style.display = view === "lager" ? "" : "none";
+  window.scrollTo(0, 0);
+}
+let pendingSpool = null;          // aus QR-Code (#s=…), wird geöffnet, sobald die Daten da sind
+function openFromHash() {
+  const m = location.hash.match(/s=([0-9a-f]+)/);
+  if (m) { pendingSpool = m[1]; history.replaceState(null, "", location.pathname); }
+  if (!pendingSpool || !auth || !auth.refresh) return;
+  const sp = byUid(pendingSpool);
+  if (sp) { pendingSpool = null; go("lager"); spoolSheet(sp); }
+}
+function moveSheet(f) {
+  const c = doc.spools.filter((s) => s.remaining_g > 0 && s.fach !== f);
+  openSheet(`<h3>Spule in Fach ${f} legen</h3>${c.map((s) => `<div class="row" data-mv="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}<br><small class="m">${s.fach ? "jetzt in " + s.fach : "ohne Fach"}</small></div></div>`).join("") || '<div class="m">Keine Spulen.</div>'}`);
+  $("#sheet").onclick = (e) => { const r = e.target.closest("[data-mv]"); if (r) { byId(+r.dataset.mv).fach = f; closeSheet(); commit(); toast(`In Fach ${f} gelegt`); } };
 }
 
 // ------------------------------------------------------------------ Ereignisse
@@ -446,18 +642,31 @@ $("#hist").addEventListener("click", (e) => {
   const h = doc.history.find((x) => x.uid === u);
   if (h && confirm(`„${h.name}“ löschen und ${fmtG(h.grams)} zurückbuchen?`)) { doc.history = doc.history.filter((x) => x !== h); commit(); }
 });
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
-  ui.view = b.dataset.v;
-  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
-  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "v-" + ui.view));
-  $("#fab").style.display = ui.view === "lager" ? "" : "none";
-  window.scrollTo(0, 0);
-}));
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.v)));
+$("#rq").addEventListener("input", (e) => { ui.rq = e.target.value; renderRegal(); });
+$("#kgrid").addEventListener("click", (e) => { const c = e.target.closest("[data-fach]"); if (c) { ui.fach = ui.fach === c.dataset.fach ? null : c.dataset.fach; renderRegal(); } });
+$("#kdetail").addEventListener("click", (e) => {
+  const r = e.target.closest("[data-id]"); if (r) return spoolSheet(byId(+r.dataset.id));
+  const m = e.target.closest("[data-move]"); if (m) moveSheet(m.dataset.move);
+});
+$("#qAdd").addEventListener("click", () => doc.spools.length ? useSheet(null, { plan: true }) : toast("Erst eine Spule anlegen"));
+$("#queue").addEventListener("click", (e) => {
+  const d = e.target.closest("[data-qdone]"), x = e.target.closest("[data-qdel]");
+  if (d) { const q = doc.queue.find((i) => i.uid === d.dataset.qdone); if (q) useSheet(byUid(q.spool_uid), { info: q, queueUid: q.uid }); }
+  if (x && confirm("Aus der Warteschlange löschen?")) { doc.queue = doc.queue.filter((i) => i.uid !== x.dataset.qdel); commit(); }
+});
+$("#shopCopy").addEventListener("click", () => {
+  const items = shoppingList();
+  const txt = items.length ? "Filament-Einkaufsliste\n" + items.map((g) => `- ${g.name} (noch ${fmtG(Math.max(g.rest, 0))})`).join("\n") : "Nichts zu kaufen";
+  (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Kopiert"), () => toast(txt));
+});
+$("#scanBtn").addEventListener("click", scanSheet);
+window.addEventListener("hashchange", openFromHash);
 $("#fab").addEventListener("click", () => editSheet(null));
 $("#sync").addEventListener("click", () => sync());
 $("#bSync").addEventListener("click", () => sync());
 $("#bLogout").addEventListener("click", logout);
-for (const [id, k] of [["#sW", "watts"], ["#sKwh", "kwh"], ["#sLow", "low"]])
+for (const [id, k] of [["#sW", "watts"], ["#sKwh", "kwh"], ["#sLow", "low"], ["#sCap", "cap"]])
   $(id).addEventListener("change", (e) => { const v = num(e.target.value); if (v != null) { settings[k] = v; LS.set("settings", settings); render(); } });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
 window.addEventListener("online", () => sync());
@@ -478,7 +687,7 @@ function startApp() {
     history.replaceState(null, "", location.pathname);
   }
   if (!Object.keys(snap).length && doc.spools.length + doc.history.length) takeSnap();
-  if (auth && auth.refresh) { startApp(); sync(); } else showLogin();
+  if (auth && auth.refresh) { startApp(); openFromHash(); sync().then(() => openFromHash()); } else showLogin();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
 }

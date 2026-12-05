@@ -1,6 +1,10 @@
 package de.druckente.filament;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,6 +18,16 @@ public class MainActivity extends Activity {
     private static final String APP_URL = "https://3dbananen24-max.github.io/filament-manager/";
     private static final String APP_HOST = "3dbananen24-max.github.io";
     private WebView web;
+    private PermissionRequest pending;
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        if (pending != null) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) pending.grant(pending.getResources());
+            else pending.deny();
+            pending = null;
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,6 +49,21 @@ public class MainActivity extends Activity {
                 if (APP_HOST.equals(u.getHost())) return false;     // eigene Seiten in der App
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
                 return true;                                          // fremde Links im Browser öffnen
+            }
+        });
+
+        // Kamera (QR-Scan) und Mikrofon für die Web-App freigeben
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        pending = request;
+                        requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 7);
+                    } else {
+                        request.grant(request.getResources());
+                    }
+                });
             }
         });
 

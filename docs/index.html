@@ -96,6 +96,20 @@ input[type=color]{height:46px;padding:4px!important}
 #login h1{text-align:center;font-size:24px;margin:0 0 4px}
 #login p{text-align:center;color:var(--muted);margin:0 0 10px}
 .err{color:#dc2626;font-size:14px;margin-top:10px}
+.kgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:light-dark(#efe9df,#2a2723);padding:8px;border-radius:14px}
+.kcell{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 6px 8px;min-height:92px;display:flex;flex-direction:column;text-align:left}
+.kcell.sel{border:2px solid var(--orange)}.kcell.hit{border:3px solid var(--orange);box-shadow:0 0 0 3px rgba(238,125,31,.25)}
+.kcell .kh{display:flex;font-size:11px;font-weight:700;color:var(--muted)}.kcell .kh span{margin-left:auto;font-weight:500}
+.kdots{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0 auto}.kdots i{width:16px;height:16px;border-radius:50%;border:2px solid rgba(0,0,0,.35);box-shadow:inset 0 0 0 3px rgba(255,255,255,.35)}
+.kdots i.dim{opacity:.25}.kbar{height:4px;border-radius:4px;background:var(--line);margin-top:6px;overflow:hidden}.kbar b{display:block;height:100%;background:var(--orange)}
+.kbar b.full{background:var(--warn)}
+.row{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}
+.row>div:not(.x){flex:1;min-width:0}.row .x{margin-left:auto;text-align:right;white-space:nowrap;flex:none}.mini{padding:4px 10px!important;min-height:0!important;font-size:13px}
+.bad{color:#dc2626}.good{color:var(--ok)}
+.ach{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ach div{font-size:13px;line-height:1.25}.ach b{display:block}.ach .off{opacity:.45}
+.ach .st{float:left;font-size:20px;margin-right:6px;color:var(--orange)}
+.iconbtn{border:1px solid var(--line);background:var(--card);border-radius:12px;width:46px;flex:none;font-size:20px}
+#scanVideo{width:100%;border-radius:14px;background:#000;aspect-ratio:1;object-fit:cover}
 #toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;max-width:90vw}
 #toast.on{opacity:1}
 </style>
@@ -127,19 +141,30 @@ input[type=color]{height:46px;padding:4px!important}
 
   <main>
     <section class="view on" id="v-lager">
-      <div class="toolbar"><input id="q" type="search" placeholder="Suchen: Farbe, Marke, Ort …"></div>
+      <div class="toolbar"><input id="q" type="search" placeholder="Suchen: Farbe, Marke, Fach …"><button class="iconbtn" id="scanBtn" aria-label="QR scannen" title="QR-Code scannen">⌗</button></div>
       <div class="chips" id="chips"></div>
       <div id="list"></div>
     </section>
 
-    <section class="view" id="v-verlauf">
-      <div class="card"><h2 id="histHead">Verlauf</h2><div id="hist"></div></div>
+    <section class="view" id="v-regal">
+      <div class="toolbar"><input id="rq" type="search" placeholder="Wo ist meine Spule? (Farbe, Marke …)"></div>
+      <div class="kgrid" id="kgrid"></div>
+      <div class="m" id="kinfo" style="margin:8px 2px 12px"></div>
+      <div class="card" id="kdetail" hidden></div>
+    </section>
+
+    <section class="view" id="v-plan">
+      <div class="card"><div style="display:flex;align-items:center"><h2 style="margin:0">Druckwarteschlange</h2><button class="btn pri mini" style="margin-left:auto" id="qAdd">+ Planen</button></div><div id="queue"></div></div>
+      <div class="card"><div style="display:flex;align-items:center"><h2 style="margin:0">Einkaufsliste</h2><button class="btn mini" style="margin-left:auto" id="shopCopy">Kopieren</button></div><div id="shop"></div></div>
     </section>
 
     <section class="view" id="v-stat">
       <div class="kpis" id="kpis"></div>
       <div class="card"><h2>Verbrauch pro Monat</h2><div class="mbar" id="mbar"></div><div class="mlab" id="mlab"></div></div>
+      <div class="card"><h2 id="achHead">Erfolge</h2><div class="ach" id="ach"></div></div>
+      <div class="card"><h2>Meistverdruckte Farben</h2><div id="cols"></div></div>
       <div class="card"><h2>Nach Material</h2><div id="mats"></div></div>
+      <div class="card"><h2 id="histHead">Verlauf</h2><div id="hist"></div></div>
     </section>
 
     <section class="view" id="v-mehr">
@@ -149,12 +174,12 @@ input[type=color]{height:46px;padding:4px!important}
         <div class="acts"><button class="btn" id="bSync">Jetzt synchronisieren</button><button class="btn del" id="bLogout">Abmelden</button></div>
       </div>
       <div class="card">
-        <h2>Kosten (nur dieses Handy)</h2>
+        <h2>Einstellungen (nur dieses Handy)</h2>
         <div class="row2">
           <label class="f">Drucker-Leistung (W)<input id="sW" inputmode="decimal"></label>
           <label class="f">Strompreis (€/kWh)<input id="sKwh" inputmode="decimal"></label>
         </div>
-        <label class="f">Warnung unter (g)<input id="sLow" inputmode="numeric"></label>
+        <div class="row2"><label class="f">Warnung unter (g)<input id="sLow" inputmode="numeric"></label><label class="f">Spulen pro Fach<input id="sCap" inputmode="numeric"></label></div>
       </div>
       <div class="card" id="installCard"><h2>Zum Startbildschirm</h2><div class="m">Android (Chrome): Menü ⋮ → „Zum Startbildschirm hinzufügen“ bzw. „App installieren“.<br>iPhone (Safari): Teilen-Symbol → „Zum Home-Bildschirm“.</div></div>
     </section>
@@ -164,7 +189,8 @@ input[type=color]{height:46px;padding:4px!important}
 
   <nav>
     <button class="on" data-v="lager"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>Lager</button>
-    <button data-v="verlauf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Verlauf</button>
+    <button data-v="regal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Regal</button>
+    <button data-v="plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>Planen</button>
     <button data-v="stat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Statistik</button>
     <button data-v="mehr"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>Mehr</button>
   </nav>
