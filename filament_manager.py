@@ -27,7 +27,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 MATERIALS = ["PLA", "PLA+", "PLA Silk", "PLA Matte", "PETG", "ABS", "ASA", "TPU", "PC", "Nylon", "Sonstiges"]
 SENSITIVE = ("PETG", "TPU", "NYLON", "PA", "PC", "ASA")          # ziehen schnell Feuchtigkeit
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20, "NYLON": 1.14, "PA": 1.14}
@@ -67,6 +67,8 @@ def app_dir():
 
 
 DATA_FILE = os.path.join(app_dir(), "filament_data.json")
+INBOX = os.path.join(app_dir(), "Slicer-Eingang")          # hierhin legt der Slicer jeden Druck (Post-Processing)
+INBOX_DONE = os.path.join(INBOX, "erledigt")
 
 
 def today():
@@ -303,7 +305,7 @@ def parse_slicer_file(path):
         if name.lower().endswith(ext):
             name = name[: -len(ext)]
             break
-    r["name"] = name
+    r["name"] = re.sub(r"^\d{8}-\d{6}__", "", name)
     return r
 
 
@@ -329,6 +331,45 @@ def suggest_spool(spools, info, fallback=None):
         if sc > score_best:
             best, score_best = s, sc
     return best
+
+
+# ----------------------------------------------------------------- Slicer-Import (Post-Processing)
+def import_command():
+    """Befehl, den man im Slicer unter Post-Processing-Skripte einträgt."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --import;'
+    exe = sys.executable
+    w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    return f'"{w if os.path.exists(w) else exe}" "{os.path.abspath(__file__)}" --import;'
+
+
+def run_import(argv):
+    """Wird vom Slicer bei jedem Export / Senden aufgerufen: kopiert den G-Code in den Eingangs-Ordner.
+    Verändert den G-Code nicht und beendet sich immer ohne Fehler, damit der Slicer nie blockiert."""
+    try:
+        src = argv[-1]
+        if not os.path.isfile(src):
+            return
+        out = os.environ.get("SLIC3R_PP_OUTPUT_NAME") or src
+        name = re.sub(r'[<>:"/\\|?*]', "_", os.path.basename(out)) or "druck.gcode"
+        if not name.lower().endswith(SLICER_EXT):
+            name += ".gcode"
+        os.makedirs(INBOX, exist_ok=True)
+        dst = os.path.join(INBOX, datetime.now().strftime("%Y%m%d-%H%M%S") + "__" + name)
+        with open(src, "rb") as fi, open(dst + ".part", "wb") as fo:
+            while True:
+                chunk = fi.read(1 << 20)
+                if not chunk:
+                    break
+                fo.write(chunk)
+        os.replace(dst + ".part", dst)
+    except Exception as e:
+        try:
+            os.makedirs(INBOX, exist_ok=True)
+            with open(os.path.join(INBOX, "import_fehler.log"), "a", encoding="utf-8") as f:
+                f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {argv!r}  {e}\n")
+        except Exception:
+            pass
 
 
 # ----------------------------------------------------------------- Home Assistant
@@ -674,6 +715,7 @@ class App(tk.Tk):
         if st.get("start_warning"):
             self.after(600, self.start_warning)
         self.watch_seen, self.watch_sizes, self.watch_queue = None, {}, []
+        self.inbox_queued, self.recent_prints = set(), {}
         self.after(1500, self.watch_tick)
 
     # ---------- Optik
@@ -745,6 +787,8 @@ class App(tk.Tk):
                 tv.tag_configure("empty", foreground=p["muted"])
                 tv.tag_configure("dry", foreground=p["warn"])
             self.draw_stats()
+            if hasattr(self, "settings_canvas"):
+                self.settings_canvas.configure(bg=p["bg"])
 
     def set_status(self, text):
         self.status.config(text=text)
@@ -982,28 +1026,52 @@ class App(tk.Tk):
                             self.watch_queue.append(path)
                         else:
                             self.watch_sizes[key] = size
-                if self.watch_queue and not str(self.tk.call("grab", "current")) and self.store.spools:
-                    self.watch_prompt(self.watch_queue.pop(0))
+            for key, (path, size) in sorted(self.list_slicer_files(INBOX).items()):   # Drucke direkt vom Slicer
+                if key not in self.inbox_queued:
+                    self.inbox_queued.add(key)
+                    self.watch_queue.append(path)
+            if self.watch_queue and not str(self.tk.call("grab", "current")) and self.store.spools:
+                self.watch_prompt(self.watch_queue.pop(0))
         finally:
             self.after(3000, self.watch_tick)
 
+    def finish_file(self, path):
+        """Datei als erledigt markieren (Eingangs-Dateien werden nach 'erledigt' verschoben)."""
+        if os.path.normcase(os.path.dirname(os.path.abspath(path))) == os.path.normcase(os.path.abspath(INBOX)):
+            try:
+                os.makedirs(INBOX_DONE, exist_ok=True)
+                os.replace(path, os.path.join(INBOX_DONE, os.path.basename(path)))
+            except OSError:
+                pass
+        else:
+            self.store.handled.append(os.path.normcase(path))
+            self.store.save()
+
     def watch_prompt(self, path):
+        if not os.path.exists(path):
+            return
         try:
             info = parse_slicer_file(path)
         except Exception as e:
             self.set_status(f"Neue Datei {os.path.basename(path)} konnte nicht gelesen werden: {e}")
+            self.finish_file(path)
             return
         info["path"] = path
+        key = (info.get("name", ""), round(info["grams"], 1))     # gleicher Druck über Export UND Slicer-Eingang?
+        now = time.time()
+        if now - self.recent_prints.get(key, 0) < 900:
+            self.finish_file(path)
+            return
+        self.recent_prints[key] = now
         self.deiconify()
         self.lift()
         hint = f"Neuer Druck erkannt: {fmt_g(info['grams'])}" + (f", {fmt_h(info['hours'])}" if info.get("hours") else "")
         self.set_status(hint)
         r = UseDialog(self, None, info, title=hint + " – auf welche Spule buchen?").show()
         if r:
+            r["file"] = ""
             self.book(r)
-        else:
-            self.store.handled.append(os.path.normcase(path))
-            self.store.save()
+        self.finish_file(path)
 
     # ---------- Tab: Verlauf
     def build_history(self):
@@ -1221,12 +1289,26 @@ class App(tk.Tk):
 
     # ---------- Tab: Einstellungen
     def build_settings(self):
-        outer = ttk.Frame(self.nb, padding=16)
+        outer = ttk.Frame(self.nb)
         self.nb.add(outer, text="Einstellungen")
         s = self.store.settings
         self.s_vars = {}
-        f = ttk.Frame(outer)
-        f.pack(anchor="nw")
+        cv = tk.Canvas(outer, highlightthickness=0, bd=0, bg=self.pal["bg"])
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        f = ttk.Frame(cv, padding=16)
+        cv.create_window(0, 0, window=f, anchor="nw")
+        f.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        self.settings_canvas = cv
+
+        def wheel(e):
+            if self.nb.index("current") == self.nb.index(outer):
+                cv.yview_scroll(-1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1, "units")
+        self.bind_all("<MouseWheel>", wheel, add="+")
+        self.bind_all("<Button-4>", wheel, add="+")
+        self.bind_all("<Button-5>", wheel, add="+")
         r = [0]
 
         def head(text):
@@ -1281,6 +1363,23 @@ class App(tk.Tk):
         note("Am besten den Ordner nehmen, in den dein Slicer exportiert (z. B. Dokumente\\3D-Druck).\n"
              "Dateien, die schon drin liegen, werden ignoriert – nur neue lösen eine Abfrage aus.")
 
+        head("Direkt aus dem Slicer (auch beim Drucken per WLAN)")
+        note("Damit jeder Druck ankommt – egal ob exportiert oder direkt an den Kobra geschickt:\n"
+             "1. Im Slicer rechts: Prozess → Erweitert/Experte einschalten → Reiter „Sonstiges“ (Others)\n"
+             "2. Bei „Post-Processing-Skripte“ diesen Befehl einfügen und das Profil speichern:")
+        cf = ttk.Frame(f)
+        cf.grid(row=r[0], column=1, sticky="w", pady=(6, 0))
+        self.cmd_var = tk.StringVar(value=import_command())
+        ttk.Entry(cf, textvariable=self.cmd_var, width=60, state="readonly").pack(side="left")
+        ttk.Button(cf, text="Befehl kopieren", style="Accent.TButton", command=self.copy_cmd).pack(side="left", padx=6)
+        r[0] += 1
+        bf2 = ttk.Frame(f)
+        bf2.grid(row=r[0], column=1, sticky="w", pady=(6, 0))
+        ttk.Button(bf2, text="Eingangs-Ordner öffnen", command=self.open_inbox).pack(side="left")
+        r[0] += 1
+        note("Danach fragt der Filament-Manager bei jedem Druck nach, auf welche Spule gebucht wird.\n"
+             "Ist das Programm gerade zu, kommen die Abfragen beim nächsten Start.")
+
         head("Home Assistant")
         entry("Adresse", "ha_url", 44)
         entry("Long-Lived Access Token", "ha_token", 44)
@@ -1292,6 +1391,22 @@ class App(tk.Tk):
         bf.grid(row=r[0], column=1, sticky="w", pady=(16, 0))
         ttk.Button(bf, text="Speichern", style="Accent.TButton", command=self.save_settings).pack(side="left")
         ttk.Button(bf, text="Jetzt an Home Assistant senden", command=lambda: (self.save_settings(), self.sync_ha())).pack(side="left", padx=8)
+
+    def copy_cmd(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.cmd_var.get())
+        self.set_status("Befehl kopiert – jetzt im Slicer bei Post-Processing-Skripte einfügen (Strg+V).")
+
+    def open_inbox(self):
+        os.makedirs(INBOX, exist_ok=True)
+        try:
+            if sys.platform == "win32":
+                os.startfile(INBOX)
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", INBOX])
+        except Exception as e:
+            messagebox.showinfo(APP_NAME, f"Ordner: {INBOX}\n({e})")
 
     def pick_folder(self):
         d = filedialog.askdirectory(title="Slicer-Ausgabeordner wählen")
@@ -1384,6 +1499,9 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and "--import" in sys.argv[1:]:
+        run_import(sys.argv)
+        sys.exit(0)
     if sys.platform == "win32":
         try:
             import ctypes
