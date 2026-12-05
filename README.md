@@ -15,6 +15,7 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 ## Funktionen
 
 - **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
+- **Merkt sich, was du oft benutzt** – neue Spulen werden mit deiner häufigsten Marke, Material, Preis, Leerspulengewicht und Lagerort vorbelegt; beim Markenwechsel passt sich der Preis an; Farbnamen bekommen automatisch ihre Farbe; Oft benutztes steht oben in den Listen
 - **Druckzeit** bequem in Stunden und Minuten
 - **Lager** mit Farbmuster, Restgramm, Füllstand, Lagerort, Suche und CSV-Export
 - **Verbrauch buchen** – manuell oder aus `.gcode` / gesliced `.3mf` (Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, Bambu Studio, Cura, Simplify3D): Gramm, Druckzeit, Material und Farbe werden ausgelesen, die passende Spule wird vorgeschlagen

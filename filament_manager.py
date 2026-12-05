@@ -27,7 +27,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.5"
+APP_VERSION = "2.6"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -123,6 +123,10 @@ class Store:
                 s.setdefault("dried", "")
                 s.setdefault("sealed", False)
                 s.setdefault("opened", "")
+            if "memory" not in self.settings:          # Gedächtnis einmalig aus vorhandenen Spulen aufbauen
+                self.settings["memory"] = {}
+                for s in self.spools:
+                    remember(self, s)
                 s.setdefault("added", today())
         except Exception as e:
             messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
@@ -497,14 +501,59 @@ class SearchCombo(ttk.Combobox):
             return
         t = self.get().strip().lower()
         hits = [v for v in self.all_values if t in v.lower()] if t else self.all_values
-        hits.sort(key=lambda v: (not v.lower().startswith(t), v.lower()))
+        hits.sort(key=lambda v: (not v.lower().startswith(t), self.all_values.index(v)))
         self["values"] = hits or self.all_values
 
 
 def all_brands(store):
     used = {s.get("brand", "") for s in store.spools}
     extra = set(store.settings.get("custom_brands", []))
-    return sorted({b for b in set(BRANDS) | used | extra if b}, key=str.lower)
+    return by_usage(sorted({b for b in set(BRANDS) | used | extra if b}, key=str.lower), store, "brand")
+
+
+# ----------------------------------------------------------------- Gedächtnis: was oft benutzt wird
+def remember(store, sp):
+    """Merkt sich Marke, Material, Lagerort, Preis, Gewichte und Farben einer gespeicherten Spule."""
+    mem = store.settings.setdefault("memory", {})
+
+    def inc(group, key, value=None):
+        if key in ("", None):
+            return
+        g = mem.setdefault(group, {})
+        if value is None:
+            g[key] = g.get(key, 0) + 1
+        else:
+            sub = g.setdefault(key, {})
+            sub[value] = sub.get(value, 0) + 1
+
+    b, m = sp.get("brand", ""), sp.get("material", "")
+    inc("brand", b)
+    inc("material", m)
+    inc("location", sp.get("location", ""))
+    if sp.get("price"):
+        inc("price", f"{b}|{m}", f"{sp['price']:g}")
+        inc("price", b, f"{sp['price']:g}")
+        inc("price", "*", f"{sp['price']:g}")
+    for grp, field in (("empty", "empty_g"), ("net", "net_g"), ("diameter", "diameter")):
+        if sp.get(field):
+            inc(grp, b, f"{sp[field]:g}")
+            inc(grp, "*", f"{sp[field]:g}")
+    if sp.get("color_name") and sp.get("color"):
+        mem.setdefault("color", {})[sp["color_name"].strip().lower()] = sp["color"]
+
+
+def top(store, group, key=None):
+    """Am häufigsten benutzter Wert (oder None)."""
+    g = store.settings.get("memory", {}).get(group, {})
+    if key is not None:
+        g = g.get(key, {})
+    return max(g, key=g.get) if g else None
+
+
+def by_usage(values, store, group):
+    """Oft benutzte Einträge nach oben, Rest in der alten Reihenfolge."""
+    counts = store.settings.get("memory", {}).get(group, {})
+    return sorted(values, key=lambda v: -counts.get(v, 0))
 
 
 # ----------------------------------------------------------------- Dialoge
@@ -559,15 +608,25 @@ class Dialog(tk.Toplevel):
 class SpoolDialog(Dialog):
     def __init__(self, parent, spool=None):
         super().__init__(parent, "Spule bearbeiten" if spool else "Neue Spule")
-        s = spool or {"brand": "Anycubic", "material": "PLA", "color_name": "", "color": "#888888",
-                      "net_g": 1000, "remaining_g": 1000, "empty_g": 150, "price": 18.99,
-                      "diameter": 1.75, "note": "", "location": "", "dried": ""}
+        st = self.store = parent.store
+        if spool is None:                 # neue Spule: mit dem vorbelegen, was du am häufigsten nimmst
+            b = top(st, "brand") or "Anycubic"
+            m = top(st, "material") or "PLA"
+            s = {"brand": b, "material": m, "color_name": "", "color": "#888888",
+                 "net_g": num(top(st, "net", b) or top(st, "net", "*"), 1000),
+                 "empty_g": num(top(st, "empty", b) or top(st, "empty", "*"), 150),
+                 "price": num(top(st, "price", f"{b}|{m}") or top(st, "price", b) or top(st, "price", "*"), 18.99),
+                 "diameter": num(top(st, "diameter", b) or top(st, "diameter", "*"), 1.75),
+                 "note": "", "location": top(st, "location") or "", "dried": ""}
+            s["remaining_g"] = s["net_g"]
+        else:
+            s = spool
         self.is_new = spool is None
         bc = SearchCombo(self.body, all_brands(parent.store), width=28)
         bc.set(s.get("brand", ""))
         bc.var = bc                       # .var.get() wie bei den anderen Feldern
         self.e_brand = self.field("Marke / Hersteller", widget=bc)
-        cb = SearchCombo(self.body, MATERIALS, width=28)
+        cb = SearchCombo(self.body, by_usage(MATERIALS, st, "material"), width=28)
         cb.set(s.get("material", "PLA"))
         self.e_mat = self.field("Material", widget=cb)
         self.e_cname = self.field("Farbe (Name)", s.get("color_name", ""))
@@ -579,7 +638,7 @@ class SpoolDialog(Dialog):
         ttk.Button(cf, text="Farbe wählen …", command=self.pick).pack(side="left", padx=8)
         self.field("Farbmuster", widget=cf)
 
-        lc = ttk.Combobox(self.body, values=parent.store.locations(), width=28)
+        lc = ttk.Combobox(self.body, values=by_usage(parent.store.locations(), st, "location"), width=28)
         lc.set(s.get("location", ""))
         self.e_loc = self.field("Lagerort", widget=lc)
         self.e_net = self.field("Netto-Gewicht neu (g)", f"{s.get('net_g', 1000):g}")
@@ -593,8 +652,38 @@ class SpoolDialog(Dialog):
         self.e_note = self.field("Notiz", s.get("note", ""))
         if self.is_new:
             self.e_net.var.trace_add("write", lambda *_: self.e_rest.var.set(self.e_net.var.get()))
+        ttk.Label(self.body, text="Vorschläge kommen aus deinen bisherigen Spulen – Oft benutztes steht oben in den Listen.",
+                  style="Muted.TLabel").grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.row += 1
         self.buttons()
+        # merken, welche Werte noch "automatisch" sind – nur die werden beim Markenwechsel angepasst
+        self.auto = {"price": self.e_price.var.get(), "empty": self.e_empty.var.get(),
+                     "net": self.e_net.var.get(), "dia": self.e_dia.var.get()}
+        self.auto_color = self.color
+        for w in (self.e_brand, self.e_mat):
+            w.bind("<<ComboboxSelected>>", lambda e: self.apply_memory(), add="+")
+            w.bind("<FocusOut>", lambda e: self.apply_memory(), add="+")
+        self.e_cname.bind("<KeyRelease>", lambda e: self.apply_color())
+        self.e_cname.bind("<FocusOut>", lambda e: self.apply_color(), add="+")
         self.e_cname.focus_set()
+
+    def apply_memory(self):
+        st, b, m = self.store, self.e_brand.get().strip(), self.e_mat.get().strip()
+        fmt = lambda v: v.replace(".", ",") if v else None
+        for key, entry, val in (
+                ("price", self.e_price, fmt(top(st, "price", f"{b}|{m}") or top(st, "price", b))),
+                ("empty", self.e_empty, top(st, "empty", b)),
+                ("net", self.e_net, top(st, "net", b)),
+                ("dia", self.e_dia, fmt(top(st, "diameter", b)))):
+            if val and entry.var.get() == self.auto[key] and val != self.auto[key]:
+                entry.var.set(val)
+                self.auto[key] = val
+
+    def apply_color(self):
+        c = self.store.settings.get("memory", {}).get("color", {}).get(self.e_cname.var.get().strip().lower())
+        if c and self.color == self.auto_color:
+            self.color = self.auto_color = c
+            self.swatch.config(bg=c)
 
     def pick(self):
         c = colorchooser.askcolor(color=self.color, parent=self)[1]
@@ -1015,6 +1104,7 @@ class App(tk.Tk):
         if r:
             r.update(id=self.store.new_id(), added=today())
             self.store.spools.append(r)
+            remember(self.store, r)
             self.persist()
             self.set_status(f"Spule {spool_label(r)} angelegt.")
 
@@ -1025,7 +1115,10 @@ class App(tk.Tk):
             if r:
                 if s.get("sealed") and not r["sealed"]:
                     r["opened"] = today()
+                changed = any(s.get(k) != r.get(k) for k in ("brand", "material", "price", "location", "color_name", "color"))
                 s.update(r)
+                if changed:
+                    remember(self.store, s)
                 self.persist()
 
     def dup_spool(self):
@@ -1034,6 +1127,7 @@ class App(tk.Tk):
             c = dict(s, id=self.store.new_id(), remaining_g=s["net_g"], added=today(), dried="", location="",
                      sealed=True, opened="")
             self.store.spools.append(c)
+            remember(self.store, c)
             self.persist()
             self.set_status(f"Neue volle, eingeschweißte Spule {spool_label(c)} angelegt.")
 
