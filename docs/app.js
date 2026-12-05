@@ -61,6 +61,7 @@ function mergeDocs(a, b) {
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
   return { v: 1, spools, history, queue, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
+    min_stock: clone(newer.min_stock || []),
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -72,14 +73,14 @@ function recompute(d) {
 }
 
 // ------------------------------------------------------------------ Zustand
-let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
+let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
 let snap = LS.get("snap", {});
 let snapExtra = LS.get("snapExtra", "");
 const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.get("settings", {}));
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
 let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
-const extraHash = () => stable([doc.memory || {}, doc.custom_brands || []]);
+const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || []]);
 function takeSnap() {
   snap = {};
   for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) snap[r.uid] = recHash(r);
@@ -162,6 +163,10 @@ function suggestFach(material, exclude) {
   }
   return best;
 }
+const ruleName = (r) => [r.brand, r.material, r.color].filter(Boolean).join(" ");
+const ruleMatch = (r, s) => (s.material || "").toLowerCase() === (r.material || "").toLowerCase() &&
+  (s.color_name || "").trim().toLowerCase() === (r.color || "").trim().toLowerCase() && (!r.brand || (s.brand || "").toLowerCase() === r.brand.toLowerCase());
+const minStatus = () => (doc.min_stock || []).map((r) => { const have = doc.spools.filter((s) => ruleMatch(r, s) && s.remaining_g > settings.low).length; return [r, have, Math.max(0, (r.count || 1) - have)]; });
 function shoppingList() {
   const need = {}, groups = new Map();
   for (const q of doc.queue || []) need[q.spool_uid] = (need[q.spool_uid] || 0) + q.grams;
@@ -170,7 +175,18 @@ function shoppingList() {
     const g = groups.get(k) || { name: [s.brand, s.material, s.color_name].filter(Boolean).join(" "), rest: 0, need: 0, price: s.price || 0 };
     g.rest += s.remaining_g; g.need += need[s.uid] || 0; groups.set(k, g);
   }
-  return [...groups.values()].filter((g) => g.rest - g.need < settings.low).sort((a, b) => a.name.localeCompare(b.name));
+  const out = [], seen = new Set();
+  for (const [r, have, miss] of minStatus()) if (miss) {
+    const last = [...doc.spools].reverse().find((s) => ruleMatch(r, s));
+    out.push({ name: ruleName(r), why: `Mindestbestand ${r.count} Spulen, da sind ${have} – ${miss}× nachkaufen`, price: last ? last.price : 0 });
+    seen.add((r.material + "|" + r.color).toLowerCase());
+  }
+  for (const [k, g] of groups) {
+    const [, m, c] = k.split("|");
+    if (g.rest - g.need < settings.low && !seen.has((m + "|" + c).toLowerCase()))
+      out.push({ name: g.name, why: `nur noch ${fmtG(Math.max(g.rest, 0))}${g.need ? ", Warteschlange braucht " + fmtG(g.need) : ""}`, price: g.price });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 function achievements() {
   const h = doc.history, sp = doc.spools, n = h.length, g = h.reduce((a, x) => a + (x.grams || 0), 0);
@@ -348,8 +364,31 @@ function renderPlan() {
       <div class="x"><button class="btn pri mini" data-qdone="${esc(x.uid)}">Gedruckt</button><br><button class="btn mini del" style="margin-top:4px" data-qdel="${esc(x.uid)}">✕</button></div></div>`;
   }).join("") : `<div class="m" style="margin-top:8px">Keine geplanten Drucke. Mit „+ Planen“ eintragen – die App prüft, ob das Filament reicht.</div>`;
   const items = shoppingList();
-  $("#shop").innerHTML = items.length ? items.map((g) => `<div class="row"><div>☐ <b>${esc(g.name)}</b><br><small class="m">nur noch ${fmtG(Math.max(g.rest, 0))}${g.need ? ", Warteschlange braucht " + fmtG(g.need) : ""}${g.price ? " · zuletzt " + fmtEur(g.price) : ""}</small></div></div>`).join("")
+  $("#shop").innerHTML = items.length ? items.map((g) => `<div class="row"><div>☐ <b>${esc(g.name)}</b><br><small class="m">${esc(g.why)}${g.price ? " · zuletzt " + fmtEur(g.price) : ""}</small></div></div>`).join("")
     : `<div class="m" style="margin-top:8px">Alles da – nichts zu kaufen. 🎉</div>`;
+  const ms = minStatus();
+  $("#minstock").innerHTML = (ms.length ? ms.map(([r, have], i) => `<div class="row"><div><b>${esc(ruleName(r))}</b><br><small class="${have >= r.count ? "good" : "bad"}">${have} von ${r.count} Spulen ${have >= r.count ? "✓" : "⚠"}</small></div><div class="x"><button class="btn mini del" data-msdel="${i}">✕</button></div></div>`).join("")
+    : `<div class="m" style="margin-top:8px">Noch keine Regeln. Beispiel: „Sunlu PETG Schwarz – immer 2 Spulen“.</div>`);
+}
+function minSheet(pre) {
+  const colors = [...new Set(doc.spools.map((s) => s.color_name).filter(Boolean))].sort();
+  const dl = (id, vals) => `<datalist id="${id}">${vals.map((v) => `<option value="${esc(v)}">`).join("")}</datalist>`;
+  openSheet(`<h3>Mindestbestand</h3><div class="m">Wie viele Spulen dieser Sorte sollen immer da sein?</div>
+    <label class="f">Marke (leer = egal)<input id="msB" list="msdB" value="${esc(pre ? pre.brand : "")}"></label>${dl("msdB", allBrands())}
+    <div class="row2"><label class="f">Material<input id="msM" list="msdM" value="${esc(pre ? pre.material : "PETG")}"></label>${dl("msdM", byUsage(MATERIALS, "material"))}
+    <label class="f">Farbe<input id="msC" list="msdC" value="${esc(pre ? pre.color_name : "")}"></label>${dl("msdC", colors)}</div>
+    <label class="f">Anzahl Spulen<input id="msN" inputmode="numeric" value="2"></label>
+    <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">Speichern</button></div>`);
+  $("#sheet").onclick = (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
+    if (a === "x") return closeSheet();
+    const r = { brand: $("#msB").value.trim(), material: $("#msM").value.trim(), color: $("#msC").value.trim(), count: Math.max(1, Math.round(num($("#msN").value, 1))) };
+    if (!r.material || !r.color) return toast("Bitte Material und Farbe angeben");
+    const list = (doc.min_stock ||= []);
+    const i = list.findIndex((x) => (x.brand || "") === r.brand && x.material.toLowerCase() === r.material.toLowerCase() && x.color.toLowerCase() === r.color.toLowerCase());
+    if (i >= 0) list[i] = r; else list.push(r);
+    closeSheet(); commit(); toast("Mindestbestand gespeichert");
+  };
 }
 
 function renderHist() {
@@ -413,6 +452,7 @@ function spoolSheet(s) {
       <button class="btn" data-a="dup">Duplizieren</button>
       <button class="btn" data-a="regal">Im Regal zeigen</button>
       <button class="btn" data-a="plan">Druck planen</button>
+      <button class="btn" data-a="min">Mindestbestand</button>
       <button class="btn del wide" data-a="del">Löschen</button>
     </div>
     <h3 style="font-size:16px;margin-top:16px">Letzte Drucke</h3>
@@ -421,6 +461,7 @@ function spoolSheet(s) {
     const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
     if (a === "use") useSheet(s);
     else if (a === "plan") useSheet(s, { plan: true });
+    else if (a === "min") minSheet(s);
     else if (a === "regal") { closeSheet(); ui.fach = s.fach || null; ui.rq = s.color_name || ""; $("#rq").value = ui.rq; go("regal"); renderRegal(); }
     else if (a === "weigh") weighSheet(s);
     else if (a === "edit") editSheet(s);
@@ -691,6 +732,8 @@ $("#shopCopy").addEventListener("click", () => {
   (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Kopiert"), () => toast(txt));
 });
 $("#scanBtn").addEventListener("click", scanSheet);
+$("#msAdd").addEventListener("click", () => minSheet(null));
+$("#minstock").addEventListener("click", (e) => { const d = e.target.closest("[data-msdel]"); if (d && confirm("Regel löschen?")) { doc.min_stock.splice(+d.dataset.msdel, 1); commit(); } });
 window.addEventListener("hashchange", () => { openFromHash(); openImport(); });
 $("#fab").addEventListener("click", () => editSheet(null));
 $("#sync").addEventListener("click", () => sync());

@@ -32,7 +32,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -63,6 +63,7 @@ DEFAULT_SETTINGS = {
     "ha_token": "",
     "ha_auto_sync": False,
     "custom_brands": [],
+    "min_stock": [],
     "sb_url": "https://vxiboujtydcdlitdypvz.supabase.co", "sb_key": "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
     "sync_enabled": False,
     "fach_capacity": 6,
@@ -160,6 +161,7 @@ def merge_docs(a, b):
     history.sort(key=lambda h: (-h.get("t", 0), h.get("uid", "")))
     return {"v": 1, "spools": spools, "history": history, "queue": queue, "deleted": deleted,
             "memory": copy.deepcopy(newer.get("memory", {})), "custom_brands": list(newer.get("custom_brands", [])),
+            "min_stock": copy.deepcopy(newer.get("min_stock", [])),
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
 
@@ -170,6 +172,27 @@ def recompute_rest(spools, history):
         used = sum(h.get("grams", 0) for h in history
                    if h.get("spool_uid") == s.get("uid") and h.get("t", 0) > s.get("base_time", 0))
         s["remaining_g"] = max(s.get("base_g", 0) - used, 0)
+
+
+# ----------------------------------------------------------------- Mindestbestand
+def rule_name(r):
+    return " ".join(x for x in [r.get("brand", ""), r.get("material", ""), r.get("color", "")] if x)
+
+
+def rule_match(r, s):
+    return ((s.get("material", "").lower() == r.get("material", "").lower()) and
+            (s.get("color_name", "").strip().lower() == r.get("color", "").strip().lower()) and
+            (not r.get("brand") or s.get("brand", "").lower() == r["brand"].lower()))
+
+
+def min_stock_status(store):
+    """[(Regel, vorhandene Spulen, fehlende Spulen)] – zählt Spulen mit mehr als der Warnmenge."""
+    low = store.settings["low_threshold_g"]
+    out = []
+    for r in store.settings.get("min_stock", []):
+        have = sum(1 for s in store.spools if rule_match(r, s) and s.get("remaining_g", 0) > low)
+        out.append((r, have, max(0, int(r.get("count", 1)) - have)))
+    return out
 
 
 # ----------------------------------------------------------------- Erfolge
@@ -284,7 +307,8 @@ class Store:
 
     # --- Änderungen erkennen (für den Sync)
     def _extra(self):
-        return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", [])], sort_keys=True)
+        return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", []),
+                           self.settings.get("min_stock", [])], sort_keys=True)
 
     def snapshot(self):
         self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue}
@@ -330,6 +354,7 @@ class Store:
                               "deleted": self.deleted,
                               "memory": self.settings.get("memory", {}),
                               "custom_brands": self.settings.get("custom_brands", []),
+                              "min_stock": self.settings.get("min_stock", []),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
@@ -337,6 +362,7 @@ class Store:
         self.deleted, self.extra_mtime = d.get("deleted", {}), d.get("extra_mtime", 0)
         self.settings["memory"] = d.get("memory", {})
         self.settings["custom_brands"] = d.get("custom_brands", [])
+        self.settings["min_stock"] = d.get("min_stock", [])
         self.next_id = d.get("next_id", self.next_id)
         self.recompute()
         self.snapshot()
@@ -1958,6 +1984,7 @@ class App(tk.Tk):
         hr.grid(row=0, column=1, sticky="ew", pady=(0, 8))
         ttk.Label(hr, text="Einkaufsliste", style="H2.TLabel").pack(side="left")
         ttk.Button(hr, text="Kopieren", command=self.copy_shopping).pack(side="right")
+        ttk.Button(hr, text="Mindestbestand …", command=self.min_stock_dialog).pack(side="right", padx=6)
         self.shop = tk.Text(f, width=40, font=("Segoe UI", 10), bd=0, padx=12, pady=10, wrap="word")
         self.shop.grid(row=1, column=1, sticky="nsew")
 
@@ -2003,13 +2030,88 @@ class App(tk.Tk):
             g = groups.setdefault(key, {"rest": 0, "need": 0, "price": s.get("price", 0)})
             g["rest"] += s.get("remaining_g", 0)
             g["need"] += need.get(s.get("uid"), 0)
-        out = []
+        out, seen = [], set()
+        for r, have, miss in min_stock_status(st):
+            if miss:
+                price = next((s.get("price", 0) for s in reversed(st.spools) if rule_match(r, s)), 0)
+                out.append((rule_name(r), f"Mindestbestand {r.get('count', 1)} Spulen, da sind {have} – {miss}× nachkaufen", price))
+                seen.add((r.get("material", "").lower(), r.get("color", "").lower()))
         for (b, m, c), g in sorted(groups.items()):
             left = g["rest"] - g["need"]
-            if left < low:
+            if left < low and (m.lower(), c.lower()) not in seen:
                 why = f"nur noch {fmt_g(max(g['rest'], 0))}" + (f", Warteschlange braucht {fmt_g(g['need'])}" if g["need"] else "")
                 out.append((f"{b} {m} {c}".strip(), why, g["price"]))
         return out
+
+    def min_stock_dialog(self, pre=None):
+        st = self.store
+        d = Dialog(self, "Mindestbestand")
+        ttk.Label(d.body, text="Wie viele Spulen sollen immer da sein?", style="H2.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(d.body, text="Gezählt werden Spulen mit mehr als der Warnmenge. Fehlt etwas, steht es auf der Einkaufsliste.",
+                  style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        tv = ttk.Treeview(d.body, columns=("r", "n", "h"), show="headings", height=7, selectmode="browse")
+        for c, h, w in (("r", "Sorte", 260), ("n", "Soll", 50), ("h", "Da", 50)):
+            tv.heading(c, text=h)
+            tv.column(c, width=w, anchor="w" if c == "r" else "center")
+        tv.grid(row=2, column=0, columnspan=2, sticky="ew")
+        rules = copy.deepcopy(st.settings.get("min_stock", []))
+
+        def fill():
+            tv.delete(*tv.get_children())
+            low = st.settings["low_threshold_g"]
+            for i, r in enumerate(rules):
+                have = sum(1 for s in st.spools if rule_match(r, s) and s.get("remaining_g", 0) > low)
+                tv.insert("", "end", iid=str(i), values=(rule_name(r), r["count"], f"{have} {'✓' if have >= r['count'] else '⚠'}"))
+        add = ttk.Frame(d.body)
+        add.grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        cb_b = SearchCombo(add, ["(egal)"] + all_brands(st), width=14)
+        cb_m = SearchCombo(add, by_usage(MATERIALS, st, "material"), width=10)
+        cb_c = SearchCombo(add, sorted({s.get("color_name", "") for s in st.spools if s.get("color_name")}), width=14)
+        v_n = tk.StringVar(value="2")
+        for w, lbl in ((cb_b, "Marke"), (cb_m, "Material"), (cb_c, "Farbe")):
+            ttk.Label(add, text=lbl).pack(side="left", padx=(0, 4))
+            w.pack(side="left", padx=(0, 8))
+        ttk.Spinbox(add, from_=1, to=20, textvariable=v_n, width=4).pack(side="left")
+        ttk.Label(add, text=" Spulen").pack(side="left")
+        cb_b.set((pre or {}).get("brand") or "(egal)")
+        cb_m.set((pre or {}).get("material") or "PLA")
+        cb_c.set((pre or {}).get("color_name") or "")
+
+        def do_add():
+            m, c = cb_m.get().strip(), cb_c.get().strip()
+            if not (m and c):
+                messagebox.showinfo(APP_NAME, "Bitte Material und Farbe angeben.", parent=d)
+                return
+            b = "" if cb_b.get() in ("", "(egal)") else cb_b.get().strip()
+            n = max(1, int(num(v_n.get(), 1) or 1))
+            for r in rules:
+                if (r.get("brand", ""), r["material"].lower(), r["color"].lower()) == (b, m.lower(), c.lower()):
+                    r["count"] = n
+                    break
+            else:
+                rules.append({"brand": b, "material": m, "color": c, "count": n})
+            fill()
+
+        def do_del():
+            sel = tv.selection()
+            if sel:
+                rules.pop(int(sel[0]))
+                fill()
+        bf = ttk.Frame(d.body)
+        bf.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(bf, text="Hinzufügen / ändern", command=do_add).pack(side="left")
+        ttk.Button(bf, text="Auswahl entfernen", command=do_del).pack(side="left", padx=6)
+        d.row = 5
+
+        def ok():
+            st.settings["min_stock"] = rules
+            d.result = True
+            d.destroy()
+        d.ok = ok
+        d.buttons("Speichern")
+        fill()
+        if d.show():
+            self.persist()
 
     def copy_shopping(self):
         items = self.shopping_list()
@@ -2036,7 +2138,8 @@ class App(tk.Tk):
         items = self.shopping_list()
         if not items:
             self.shop.insert("end", "Alles da – nichts zu kaufen. 🎉\n\nHier erscheinen Sorten, von denen weniger als "
-                             f"{fmt_g(st.settings['low_threshold_g'])} übrig sind (geplante Drucke eingerechnet).")
+                             f"{fmt_g(st.settings['low_threshold_g'])} übrig sind (geplante Drucke eingerechnet), und alles, "
+                             "was unter deinen Mindestbestand fällt.")
         for n, w, price in items:
             self.shop.insert("end", f"☐  {n}\n", "b")
             self.shop.insert("end", f"     {w}" + (f" · zuletzt {fmt_eur(price)}" if price else "") + "\n\n", "m")
@@ -2059,6 +2162,7 @@ class App(tk.Tk):
             m.add_command(label="Verlauf dieser Spule", command=lambda: self.show_spool_history(s))
             m.add_command(label="Im Regal zeigen", command=lambda: self.show_in_regal(s))
             m.add_command(label="QR-Etikett drucken", command=self.qr_labels)
+            m.add_command(label="Mindestbestand festlegen …", command=lambda: self.min_stock_dialog(s))
             m.add_separator()
             m.add_command(label="Bearbeiten", command=self.edit_spool)
             m.add_command(label="Duplizieren", command=self.dup_spool)
