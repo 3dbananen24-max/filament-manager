@@ -44,6 +44,8 @@ function mergeDocs(a, b) {
   };
   const spools = mergeList(a.spools, b.spools);
   const history = mergeList(a.history, b.history);
+  const queue = mergeList(a.queue, b.queue);
+  queue.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   const newer = (a.extra_mtime || 0) >= (b.extra_mtime || 0) ? a : b;
   const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
@@ -58,7 +60,7 @@ function mergeDocs(a, b) {
   }
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
-  return { v: 1, spools, history, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
+  return { v: 1, spools, history, queue, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -70,7 +72,7 @@ function recompute(d) {
 }
 
 // ------------------------------------------------------------------ Zustand
-let doc = LS.get("doc", { v: 1, spools: [], history: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
+let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
 let snap = LS.get("snap", {});
 let snapExtra = LS.get("snapExtra", "");
 const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150 }, LS.get("settings", {}));
@@ -80,13 +82,13 @@ let ui = { view: "lager", filter: "alle", q: "" };
 const extraHash = () => stable([doc.memory || {}, doc.custom_brands || []]);
 function takeSnap() {
   snap = {};
-  for (const r of [...doc.spools, ...doc.history]) snap[r.uid] = recHash(r);
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) snap[r.uid] = recHash(r);
   snapExtra = extraHash();
 }
 function commit() {           // nach jeder Änderung: Zeitstempel setzen, speichern, syncen
   recompute(doc);
   const t = nowMs(), seen = new Set();
-  for (const r of [...doc.spools, ...doc.history]) {
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) {
     if (!r.uid) r.uid = newUid();
     seen.add(r.uid);
     if (snap[r.uid] !== recHash(r)) r.mtime = t;
@@ -238,7 +240,7 @@ function renderList() {
   const q = ui.q.toLowerCase();
   let rows = [...doc.spools].sort((a, b) => (a.remaining_g <= 0) - (b.remaining_g <= 0) || !!a.sealed - !!b.sealed || a.id - b.id);
   rows = rows.filter((s) => {
-    if (q && !`${label(s)} ${s.location || ""} ${s.note || ""}`.toLowerCase().includes(q)) return false;
+    if (q && !`${label(s)} ${s.location || ""} ${s.fach || ""} ${s.note || ""}`.toLowerCase().includes(q)) return false;
     if (ui.filter === "offen") return !s.sealed && s.remaining_g > 0;
     if (ui.filter === "seal") return s.sealed;
     if (ui.filter === "low") return s.remaining_g > 0 && s.remaining_g < settings.low;
@@ -258,7 +260,7 @@ function renderList() {
       <span class="dot" style="background:${esc(s.color || "#888")}"></span>
       <span class="t">${esc(s.color_name || "Spule")} · ${esc(s.material || "")}${badges}</span>
       <span class="g">${fmtG(s.remaining_g)}</span>
-      <span class="m">#${s.id} ${esc(s.brand || "")}${s.location ? " · " + esc(s.location) : ""}</span>
+      <span class="m">#${s.id} ${esc(s.brand || "")}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.location ? " · " + esc(s.location) : ""}</span>
       <span class="m" style="text-align:right">${Math.round(pct)} %</span>
       <span class="bar"><i style="width:${pct}%"></i></span></button>`;
   }).join("");
@@ -308,7 +310,7 @@ $("#sheetBg").addEventListener("click", closeSheet);
 function spoolSheet(s) {
   const [days, over] = dry(s);
   openSheet(`<h3><span class="dot" style="display:inline-block;width:22px;height:22px;vertical-align:-4px;background:${esc(s.color)};border-width:2px"></span> ${esc(label(s))}</h3>
-    <div class="m">${fmtG(s.remaining_g)} von ${fmtG(s.net_g)} · ${s.sealed ? "eingeschweißt" : `offen seit ${days} Tg.${over ? " – trocknen fällig" : ""}`}${s.location ? " · " + esc(s.location) : ""}</div>
+    <div class="m">${fmtG(s.remaining_g)} von ${fmtG(s.net_g)} · ${s.sealed ? "eingeschweißt" : `offen seit ${days} Tg.${over ? " – trocknen fällig" : ""}`}${s.location ? " · " + esc(s.location) : ""}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.temp_nozzle ? ` · ${s.temp_nozzle} °C / ${s.temp_bed || 0} °C` : ""}</div>
     <div class="acts">
       <button class="btn pri wide" data-a="use">Verbrauch buchen</button>
       <button class="btn" data-a="weigh">Nachwiegen</button>

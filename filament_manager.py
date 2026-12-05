@@ -26,12 +26,13 @@ import urllib.parse
 import uuid
 import copy
 import zipfile
+import webbrowser
 from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "3.2"
+APP_VERSION = "4.0"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -64,6 +65,7 @@ DEFAULT_SETTINGS = {
     "custom_brands": [],
     "sb_url": "https://vxiboujtydcdlitdypvz.supabase.co", "sb_key": "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
     "sync_enabled": False,
+    "fach_capacity": 6,
 }
 
 PALETTES = {
@@ -140,6 +142,8 @@ def merge_docs(a, b):
 
     spools = merge_list(a.get("spools", []), b.get("spools", []))
     history = merge_list(a.get("history", []), b.get("history", []))
+    queue = merge_list(a.get("queue", []), b.get("queue", []))
+    queue.sort(key=lambda q: (q.get("t", 0), q.get("uid", "")))
     newer = a if a.get("extra_mtime", 0) >= b.get("extra_mtime", 0) else b
     # doppelte Spulen-Nummern (auf zwei Geräten gleichzeitig angelegt) eindeutig machen
     spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
@@ -154,7 +158,7 @@ def merge_docs(a, b):
         used.add(r.get("id"))
     spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
     history.sort(key=lambda h: (-h.get("t", 0), h.get("uid", "")))
-    return {"v": 1, "spools": spools, "history": history, "deleted": deleted,
+    return {"v": 1, "spools": spools, "history": history, "queue": queue, "deleted": deleted,
             "memory": copy.deepcopy(newer.get("memory", {})), "custom_brands": list(newer.get("custom_brands", [])),
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
@@ -168,10 +172,63 @@ def recompute_rest(spools, history):
         s["remaining_g"] = max(s.get("base_g", 0) - used, 0)
 
 
+# ----------------------------------------------------------------- Erfolge
+def achievements(store):
+    """(Titel, Beschreibung, erreicht, Fortschritt) – wird aus den Daten berechnet, nichts extra gespeichert."""
+    h, sp = store.history, store.spools
+    g = sum(x.get("grams", 0) for x in h)
+    n = len(h)
+    mats = {(x.get("material") or "").upper().split()[0] for x in h if x.get("material")}
+    cols = {(store.by_uid(x.get("spool_uid")) or {}).get("color_name", "").lower() for x in h} - {""}
+    longest = max([x.get("hours", 0) for x in h], default=0)
+    alive = [s for s in sp if s.get("remaining_g", 0) > 0]
+    cost = sum(x.get("cost_material", 0) + x.get("cost_power", 0) for x in h)
+    return [
+        ("Erster Druck", "Einen Druck gebucht", n >= 1, f"{n}/1"),
+        ("Fleißige Ente", "10 Drucke", n >= 10, f"{n}/10"),
+        ("Druck-Maschine", "100 Drucke", n >= 100, f"{n}/100"),
+        ("Erstes Kilo", "1 kg verdruckt", g >= 1000, fmt_g(g)),
+        ("Fünf Kilo", "5 kg verdruckt", g >= 5000, fmt_g(g)),
+        ("Zehn Kilo verdruckt", "10 kg verdruckt", g >= 10000, fmt_g(g)),
+        ("Regenbogen", "5 verschiedene Farben", len(cols) >= 5, f"{len(cols)}/5"),
+        ("Materialprofi", "3 verschiedene Materialien", len(mats) >= 3, f"{len(mats)}/3"),
+        ("Nachtschicht", "Ein Druck über 10 Stunden", longest >= 10, fmt_h(longest) if longest else ""),
+        ("Sammler", "10 Spulen im Lager", len(alive) >= 10, f"{len(alive)}/10"),
+        ("Ordnung muss sein", "Alle Spulen im Regal einsortiert", len(alive) >= 3 and all(s.get("fach") for s in alive), ""),
+        ("Spar-Ente", "Ø unter 1 € pro Druck (ab 10 Drucken)", n >= 10 and cost / n < 1, ""),
+        ("Pechvogel", "Ersten Fehldruck erfasst", any(x.get("failed") for x in h), ""),
+        ("Trockenmeister", "Eine Spule getrocknet", any(s.get("dried") for s in sp), ""),
+    ]
+
+
+# ----------------------------------------------------------------- Kallax-Regal (4 breit × 3 hoch)
+KALLAX_COLS, KALLAX_ROWS = "ABCD", 3
+FAECHER = [f"{c}{r}" for r in range(1, KALLAX_ROWS + 1) for c in KALLAX_COLS]
+
+
+def fach_spools(spools, fach):
+    return [s for s in spools if s.get("fach") == fach and s.get("remaining_g", 0) > 0]
+
+
+def suggest_fach(spools, material, capacity, exclude=None):
+    """Freies Fach vorschlagen – am liebsten neben gleichem Material, sonst das leerste."""
+    mat = (material or "").upper().split()[0] if material else ""
+    best, best_score = None, None
+    for f in FAECHER:
+        inside = [s for s in fach_spools(spools, f) if s is not exclude]
+        if len(inside) >= capacity:
+            continue
+        same = sum(1 for s in inside if mat and s.get("material", "").upper().startswith(mat))
+        score = (-same if same else 1, len(inside), FAECHER.index(f))
+        if best_score is None or score < best_score:
+            best, best_score = f, score
+    return best
+
+
 class Store:
     def __init__(self, path):
         self.path = path
-        self.spools, self.history, self.handled = [], [], []
+        self.spools, self.history, self.handled, self.queue = [], [], [], []
         self.deleted, self.extra_mtime = {}, 0
         self.settings = dict(DEFAULT_SETTINGS)
         self.next_id = 1
@@ -185,6 +242,7 @@ class Store:
                     d = json.load(f)
                 self.spools = d.get("spools", [])
                 self.history = d.get("history", [])
+                self.queue = d.get("queue", [])
                 self.handled = d.get("handled_files", [])
                 self.deleted = d.get("deleted", {})
                 self.extra_mtime = d.get("extra_mtime", 0)
@@ -229,12 +287,12 @@ class Store:
         return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", [])], sort_keys=True)
 
     def snapshot(self):
-        self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history}
+        self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue}
         self._snap_extra = self._extra()
 
     def stamp(self):
         t, seen = now_ms(), set()
-        for r in self.spools + self.history:
+        for r in self.spools + self.history + self.queue:
             r.setdefault("uid", new_uid())
             seen.add(r["uid"])
             if self._snap.get(r["uid"]) != _rec_hash(r):
@@ -260,20 +318,22 @@ class Store:
     def write(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"spools": self.spools, "history": self.history, "handled_files": self.handled[-500:],
+            json.dump({"spools": self.spools, "history": self.history, "queue": self.queue,
+                       "handled_files": self.handled[-500:],
                        "deleted": self.deleted, "extra_mtime": self.extra_mtime,
                        "settings": self.settings, "next_id": self.next_id}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
 
     # --- Sync-Dokument
     def doc(self):
-        return copy.deepcopy({"v": 1, "spools": self.spools, "history": self.history, "deleted": self.deleted,
+        return copy.deepcopy({"v": 1, "spools": self.spools, "history": self.history, "queue": self.queue,
+                              "deleted": self.deleted,
                               "memory": self.settings.get("memory", {}),
                               "custom_brands": self.settings.get("custom_brands", []),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
-        self.spools, self.history = d["spools"], d["history"]
+        self.spools, self.history, self.queue = d["spools"], d["history"], d.get("queue", [])
         self.deleted, self.extra_mtime = d.get("deleted", {}), d.get("extra_mtime", 0)
         self.settings["memory"] = d.get("memory", {})
         self.settings["custom_brands"] = d.get("custom_brands", [])
@@ -303,6 +363,11 @@ def num(text, default=None):
         return float(str(text).replace(",", ".").strip())
     except (ValueError, TypeError):
         return default
+
+
+def html_esc(v):
+    return (str(v or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&#39;"))
 
 
 def fmt_g(g):
@@ -646,7 +711,7 @@ def ha_push(settings, spools, done):
                     "hersteller": s.get("brand", ""), "lagerort": s.get("location", ""),
                     "prozent": round(100 * rest / (s.get("net_g") or 1)),
                     "trocken_seit_tagen": days, "trocknen_faellig": overdue,
-                    "eingeschweisst": bool(s.get("sealed"))})
+                    "eingeschweisst": bool(s.get("sealed")), "fach": s.get("fach", "")})
             post("sensor.filament_gesamt", total, {
                 "unit_of_measurement": "g", "state_class": "measurement",
                 "friendly_name": "Filament gesamt", "icon": "mdi:printer-3d", "spulen": len(spools)})
@@ -751,6 +816,10 @@ def remember(store, sp):
             inc(grp, "*", f"{sp[field]:g}")
     if sp.get("color_name") and sp.get("color"):
         mem.setdefault("color", {})[sp["color_name"].strip().lower()] = sp["color"]
+    for grp, field in (("tn", "temp_nozzle"), ("tb", "temp_bed")):
+        if sp.get(field):
+            inc(grp, f"{b}|{m}", f"{sp[field]:g}")
+            inc(grp, m, f"{sp[field]:g}")
 
 
 def top(store, group, key=None):
@@ -859,6 +928,27 @@ class SpoolDialog(Dialog):
         self.e_dia = self.field("Durchmesser (mm)", f"{s.get('diameter', 1.75):g}".replace(".", ","))
         self.sealed = tk.BooleanVar(value=s.get("sealed", self.is_new))
         self.field("Verpackung", widget=ttk.Checkbutton(self.body, text="Noch eingeschweißt (ungeöffnet)", variable=self.sealed))
+        tf = ttk.Frame(self.body)
+        b0, m0 = s.get("brand", ""), s.get("material", "")
+        tn0 = s.get("temp_nozzle") or num(top(st, "tn", f"{b0}|{m0}") or top(st, "tn", m0), 0) or ""
+        tb0 = s.get("temp_bed") or num(top(st, "tb", f"{b0}|{m0}") or top(st, "tb", m0), 0) or ""
+        self.v_tn, self.v_tb = tk.StringVar(value=f"{tn0:g}" if tn0 else ""), tk.StringVar(value=f"{tb0:g}" if tb0 else "")
+        ttk.Entry(tf, textvariable=self.v_tn, width=6).pack(side="left")
+        ttk.Label(tf, text=" °C Düse    ").pack(side="left")
+        ttk.Entry(tf, textvariable=self.v_tb, width=6).pack(side="left")
+        ttk.Label(tf, text=" °C Bett").pack(side="left")
+        self.field("Drucktemperatur", widget=tf)
+        ff = ttk.Frame(self.body)
+        self.c_fach = ttk.Combobox(ff, values=["–"] + FAECHER, width=6, state="readonly")
+        self.c_fach.set(s.get("fach") or "–")
+        self.c_fach.pack(side="left")
+        ttk.Button(ff, text="Fach vorschlagen", command=self.suggest).pack(side="left", padx=8)
+        self.fach_hint = ttk.Label(ff, text="", style="Muted.TLabel")
+        self.fach_hint.pack(side="left")
+        self.field("Kallax-Fach (A–D, 1–3)", widget=ff)
+        self.editing = spool
+        if self.is_new and not s.get("fach"):
+            self.after(50, self.suggest)
         self.e_dried = self.field("Zuletzt getrocknet (JJJJ-MM-TT)", s.get("dried", ""))
         self.e_note = self.field("Notiz", s.get("note", ""))
         if self.is_new:
@@ -877,6 +967,16 @@ class SpoolDialog(Dialog):
         self.e_cname.bind("<KeyRelease>", lambda e: self.apply_color())
         self.e_cname.bind("<FocusOut>", lambda e: self.apply_color(), add="+")
         self.e_cname.focus_set()
+
+    def suggest(self):
+        st = self.store
+        f = suggest_fach(st.spools, self.e_mat.get(), int(st.settings.get("fach_capacity", 6)), self.editing)
+        if f:
+            self.c_fach.set(f)
+            n = len(fach_spools(st.spools, f))
+            self.fach_hint.config(text=f"frei · {n} Spule(n) drin")
+        else:
+            self.fach_hint.config(text="alle Fächer voll")
 
     def apply_memory(self):
         st, b, m = self.store, self.e_brand.get().strip(), self.e_mat.get().strip()
@@ -923,7 +1023,9 @@ class SpoolDialog(Dialog):
                        "color_name": self.e_cname.var.get().strip(), "color": self.color,
                        "location": self.e_loc.get().strip(), "net_g": net, "remaining_g": rest,
                        "empty_g": empty, "price": price, "diameter": num(self.e_dia.var.get(), 1.75),
-                       "dried": dried, "note": self.e_note.var.get().strip(), "sealed": self.sealed.get()}
+                       "dried": dried, "note": self.e_note.var.get().strip(), "sealed": self.sealed.get(),
+                       "temp_nozzle": num(self.v_tn.get(), 0) or 0, "temp_bed": num(self.v_tb.get(), 0) or 0,
+                       "fach": "" if self.c_fach.get() == "–" else self.c_fach.get()}
         self.destroy()
 
 
@@ -954,6 +1056,14 @@ class UseDialog(Dialog):
         self.e_name = self.field("Druck / Modell", "")
         self.e_g = self.field("Verbrauch (g)", "")
         self.e_h = self.field("Druckzeit", widget=DurationEntry(self.body, 0, self.update_info))
+        ff = ttk.Frame(self.body)
+        self.v_fail, self.v_pct = tk.BooleanVar(value=False), tk.StringVar(value="50")
+        ttk.Checkbutton(ff, text="Fehldruck / abgebrochen bei", variable=self.v_fail,
+                        command=self.update_info).pack(side="left")
+        ttk.Entry(ff, textvariable=self.v_pct, width=5).pack(side="left", padx=4)
+        ttk.Label(ff, text="%").pack(side="left")
+        self.v_pct.trace_add("write", self.update_info)
+        self.field("", widget=ff)
         self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
         self.info.grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.row += 1
@@ -1009,6 +1119,9 @@ class UseDialog(Dialog):
     def calc(self):
         g = num(self.e_g.var.get(), 0) or 0
         h = self.e_h.hours()
+        if getattr(self, "v_fail", None) and self.v_fail.get():          # nur der gedruckte Anteil zählt
+            pct = max(0, min(100, num(self.v_pct.get(), 100) or 0)) / 100
+            g, h = g * pct, h * pct
         s = self.spool()
         mat = g * price_per_g(s) if s else 0
         power = h * self.settings["printer_watts"] / 1000 * self.settings["power_price_kwh"]
@@ -1023,6 +1136,8 @@ class UseDialog(Dialog):
         rest = s["remaining_g"] - g
         lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} = {fmt_eur(mat + power)}",
                  f"Danach Rest auf der Spule: {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
+        if getattr(self, "v_fail", None) and self.v_fail.get():
+            lines.insert(0, f"Fehldruck – es werden nur {fmt_g(g)} abgezogen.")
         if s.get("sealed"):
             lines.append("Diese Spule ist noch eingeschweißt – sie wird beim Buchen als geöffnet markiert.")
         fm = (self.file_info.get("material") or "").upper().split()
@@ -1040,6 +1155,7 @@ class UseDialog(Dialog):
             return
         self.result = {"spool": s, "name": self.e_name.var.get().strip() or "Druck", "grams": g, "hours": h,
                        "cost_material": round(mat, 4), "cost_power": round(power, 4),
+                       "failed": bool(self.v_fail.get()), "pct": num(self.v_pct.get(), 100) if self.v_fail.get() else 100,
                        "file": self.file_info.get("path", "")}
         self.destroy()
 
@@ -1091,11 +1207,13 @@ class App(tk.Tk):
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=10, pady=(10, 0))
         self.build_stock()
+        self.build_regal()
+        self.build_plan()
         self.build_history()
         self.build_stats()
         self.build_calc()
         self.build_settings()
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.draw_stats())
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()))
 
         self.status = ttk.Label(self, text=f"Daten: {DATA_FILE}", style="Status.TLabel", anchor="w")
         self.status.pack(fill="x", padx=10, pady=6)
@@ -1326,6 +1444,8 @@ class App(tk.Tk):
         self.search = tk.StringVar()
         self.search.trace_add("write", lambda *_: self.refresh())
         ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
+        ttk.Button(top, text="QR-Etiketten", command=self.qr_labels).pack(side="right", padx=(10, 0))
+        ttk.Button(top, text="Import", command=self.import_csv).pack(side="right", padx=(10, 0))
         ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
         ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
         self.lbl_sub = ttk.Label(head_txt, text="", style="Muted.TLabel")
@@ -1344,18 +1464,19 @@ class App(tk.Tk):
         ttk.Button(btns, text="Duplizieren", command=self.dup_spool).pack(side="left", padx=6)
         ttk.Button(btns, text="Löschen", command=self.del_spool).pack(side="left")
 
-        cols = ("id", "farbe", "material", "hersteller", "ort", "rest", "fuellung", "trocken", "preis", "notiz")
-        heads = ("#", "Farbe", "Material", "Hersteller", "Lagerort", "Rest", "Füllstand", "Trocken seit", "€/kg", "Notiz")
-        widths = (40, 120, 85, 95, 105, 75, 190, 130, 60, 120)
+        cols = ("id", "farbe", "material", "hersteller", "fach", "ort", "rest", "fuellung", "trocken", "temp", "preis", "notiz")
+        heads = ("#", "Farbe", "Material", "Hersteller", "Fach", "Lagerort", "Rest", "Füllstand", "Trocken seit", "°C", "€/kg", "Notiz")
+        widths = (36, 105, 80, 90, 44, 90, 70, 175, 115, 70, 52, 90)
         self.tv = self.make_tree(f, cols, heads, widths, right=("id", "rest", "preis"), tree=True)
         self.tv.configure(selectmode="extended")
+        self.tv.bind("<Button-3>", self.stock_menu)
         self.wm_imgs = {"Hell": load_image("wasserzeichen_hell.png"), "Dunkel": load_image("wasserzeichen_dunkel.png")}
         self.wm = tk.Label(self.tv.master, bd=0, highlightthickness=0, cursor="arrow")
         self.wm.bind("<Button-1>", lambda e: self.tv.selection_set(()))
         self.tv.bind("<Configure>", lambda e: self.after_idle(self.place_watermark), add="+")
         self.tv.bind("<Double-1>", lambda e: self.use_spool())
         self.sort_key, self.sort_rev = "id", False
-        ttk.Label(f, text="Rot hinterlegt = fast leer · Orange Schrift = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = Verbrauch buchen · Strg+Klick = mehrere wählen",
+        ttk.Label(f, text="Rot = fast leer · Orange = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = buchen · Rechtsklick = alle Aktionen · Strg+Klick = mehrere",
                   style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
 
     def place_watermark(self):
@@ -1413,7 +1534,7 @@ class App(tk.Tk):
             if r:
                 if s.get("sealed") and not r["sealed"]:
                     r["opened"] = today()
-                changed = any(s.get(k) != r.get(k) for k in ("brand", "material", "price", "location", "color_name", "color"))
+                changed = any(s.get(k) != r.get(k) for k in ("brand", "material", "price", "location", "color_name", "color", "temp_nozzle", "temp_bed"))
                 rest = r.pop("remaining_g")
                 s.update(r)
                 if abs(rest - s.get("remaining_g", 0)) > 0.05:
@@ -1511,18 +1632,73 @@ class App(tk.Tk):
                 self.persist()
                 self.set_status(f"{spool_label(s)}: Rest auf {fmt_g(s['remaining_g'])} gesetzt.")
 
+    CSV_COLS = ["Marke", "Material", "Farbe", "Farbcode", "Netto g", "Rest g", "Preis €", "Leerspule g",
+                "Düse °C", "Bett °C", "Eingeschweißt", "Fach", "Lagerort", "Notiz"]
+
     def export_csv(self):
         p = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="filament_lager.csv", filetypes=[("CSV", "*.csv")])
         if not p:
             return
+        de = lambda v: f"{v or 0:g}".replace(".", ",")
         with open(p, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
-            w.writerow(["ID", "Hersteller", "Material", "Farbe", "Lagerort", "Netto g", "Rest g", "Preis €", "Eingeschweißt", "Getrocknet", "Notiz"])
-            for s in self.store.spools:
-                w.writerow([s["id"], s.get("brand"), s.get("material"), s.get("color_name"), s.get("location", ""),
-                            s["net_g"], round(s["remaining_g"]), str(s.get("price", 0)).replace(".", ","),
-                            "ja" if s.get("sealed") else "nein", s.get("dried", ""), s.get("note", "")])
+            w.writerow(self.CSV_COLS)
+            for s in sorted(self.store.spools, key=lambda x: x["id"]):
+                w.writerow([s.get("brand", ""), s.get("material", ""), s.get("color_name", ""), s.get("color", ""),
+                            de(s.get("net_g")), de(round(s.get("remaining_g", 0))), de(s.get("price")), de(s.get("empty_g")),
+                            de(s.get("temp_nozzle")), de(s.get("temp_bed")), "ja" if s.get("sealed") else "nein",
+                            s.get("fach", ""), s.get("location", ""), s.get("note", "")])
         self.set_status(f"Exportiert: {p}")
+
+    def import_csv(self, path=None):
+        """Spulen aus einer CSV-Datei übernehmen (z. B. eine Bestellung). Spalten wie beim Export."""
+        p = path or filedialog.askopenfilename(title="Spulen importieren", filetypes=[("CSV", "*.csv"), ("Alle Dateien", "*.*")])
+        if not p:
+            return 0
+        try:
+            raw = open(p, encoding="utf-8-sig").read()
+            delim = ";" if raw.count(";") >= raw.count(",") else ","
+            rows = list(csv.DictReader(raw.splitlines(), delimiter=delim))
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Datei konnte nicht gelesen werden:\n{e}")
+            return 0
+
+        def col(r, *names):
+            for k, v in r.items():
+                kk = (k or "").strip().lower()
+                if any(kk.startswith(n) for n in names):
+                    return (v or "").strip()
+            return ""
+        st, cap, made = self.store, int(self.store.settings.get("fach_capacity", 6)), []
+        for r in rows:
+            mat, name = col(r, "material"), col(r, "farbe", "color")
+            if not (mat or name):
+                continue
+            net = num(col(r, "netto"), 1000) or 1000
+            sp = {"brand": col(r, "marke", "hersteller", "brand"), "material": mat or "PLA", "color_name": name,
+                  "color": col(r, "farbcode", "hex") or (st.settings.get("memory", {}).get("color", {}).get(name.lower()) or "#888888"),
+                  "net_g": net, "price": num(col(r, "preis"), 0) or 0, "empty_g": num(col(r, "leer"), 150) or 150,
+                  "temp_nozzle": num(col(r, "düse", "duese", "nozzle"), 0) or 0, "temp_bed": num(col(r, "bett", "bed"), 0) or 0,
+                  "sealed": col(r, "eingeschwei", "versiegelt").lower() in ("ja", "j", "yes", "1", "x", "true"),
+                  "fach": col(r, "fach").upper(), "location": col(r, "lagerort", "ort"), "note": col(r, "notiz"),
+                  "diameter": 1.75, "dried": "", "opened": "", "added": today(), "id": st.new_id(), "uid": new_uid()}
+            if sp["fach"] not in FAECHER:
+                sp["fach"] = suggest_fach(st.spools + made, sp["material"], cap) or ""
+            st.set_rest(sp, num(col(r, "rest"), net) if col(r, "rest") else net)
+            made.append(sp)
+        if not made:
+            messagebox.showinfo(APP_NAME, "In der Datei wurden keine Spulen gefunden.")
+            return 0
+        if path is None and not messagebox.askyesno(APP_NAME, f"{len(made)} Spulen importieren?\n\n" +
+                                                    "\n".join(f"• {spool_label(x)}" + (f" → Fach {x['fach']}" if x["fach"] else "") for x in made[:12])
+                                                    + ("\n…" if len(made) > 12 else "")):
+            return 0
+        for sp in made:
+            st.spools.append(sp)
+            remember(st, sp)
+        self.persist()
+        self.set_status(f"{len(made)} Spulen importiert.")
+        return len(made)
 
     # ---------- Start-Warnung
     def start_warning(self):
@@ -1619,25 +1795,342 @@ class App(tk.Tk):
             self.book(r)
         self.finish_file(path)
 
+
+    # ---------- Tab: Regal (Kallax 4 × 3)
+    def build_regal(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Regal")
+        self.tab_regal = f
+        top = ttk.Frame(f)
+        top.pack(fill="x", pady=(0, 8))
+        ttk.Label(top, text="Kallax-Regal", style="H2.TLabel").pack(side="left")
+        self.rg_q = tk.StringVar()
+        self.rg_q.trace_add("write", lambda *_: self.draw_regal())
+        ttk.Entry(top, textvariable=self.rg_q, width=26).pack(side="right")
+        ttk.Label(top, text="Wo ist meine Spule?  ").pack(side="right")
+        body = ttk.Frame(f)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+        self.rg_cv = tk.Canvas(body, highlightthickness=0, bd=0)
+        self.rg_cv.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self.rg_cv.bind("<Configure>", lambda e: self.draw_regal())
+        self.rg_cv.bind("<Button-1>", self.regal_click)
+        side = ttk.Frame(body, style="Card.TFrame", padding=14)
+        side.grid(row=0, column=1, sticky="nsew")
+        self.rg_title = ttk.Label(side, text="Fach antippen", style="Stat.TLabel")
+        self.rg_title.pack(anchor="w")
+        self.rg_info = ttk.Label(side, text="", style="CardMuted.TLabel", justify="left")
+        self.rg_info.pack(anchor="w", pady=(2, 8))
+        self.rg_list = ttk.Treeview(side, columns=("s", "r"), show="tree headings", height=8, selectmode="browse")
+        self.rg_list.heading("s", text="Spule")
+        self.rg_list.heading("r", text="Rest")
+        self.rg_list.column("#0", width=40, stretch=False)
+        self.rg_list.column("s", width=200)
+        self.rg_list.column("r", width=70, anchor="e")
+        self.rg_list.pack(fill="both", expand=True)
+        self.rg_list.bind("<Double-1>", lambda e: self.regal_open())
+        bf = ttk.Frame(side, style="Card.TFrame")
+        bf.pack(fill="x", pady=(8, 0))
+        ttk.Button(bf, text="Bearbeiten", command=self.regal_open).pack(side="left")
+        ttk.Button(bf, text="Spule hierher legen …", command=self.regal_move).pack(side="left", padx=6)
+        self.rg_sel, self.rg_cells = None, {}
+
+    def regal_click(self, e):
+        for f, (x0, y0, x1, y1) in self.rg_cells.items():
+            if x0 <= e.x <= x1 and y0 <= e.y <= y1:
+                self.rg_sel = f
+                self.draw_regal()
+                return
+
+    def regal_open(self):
+        sel = self.rg_list.selection()
+        s = self.store.by_uid(sel[0]) if sel else None
+        if s:
+            self.tv.selection_set(str(s["id"]))
+            self.edit_spool()
+
+    def regal_move(self):
+        if not self.rg_sel:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst links ein Fach anklicken.")
+            return
+        d = Dialog(self, f"Spule in Fach {self.rg_sel} legen")
+        cands = [s for s in self.store.spools if s.get("remaining_g", 0) > 0 and s.get("fach") != self.rg_sel]
+        cb = ttk.Combobox(d.body, state="readonly", width=44,
+                          values=[f"{spool_label(s)}  ({s.get('fach') or 'ohne Fach'})" for s in cands])
+        d.field("Spule", widget=cb)
+
+        def ok():
+            i = cb.current()
+            if 0 <= i < len(cands):
+                cands[i]["fach"] = self.rg_sel
+                d.result = True
+            d.destroy()
+        d.ok = ok
+        d.buttons("Hierher legen")
+        if d.show():
+            self.persist()
+
+    def draw_regal(self):
+        if not hasattr(self, "rg_cv"):
+            return
+        p, cv, st = self.pal, self.rg_cv, self.store
+        cv.configure(bg=p["bg"])
+        cv.delete("all")
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W < 100 or H < 100:
+            return
+        cap = int(st.settings.get("fach_capacity", 6))
+        q = self.rg_q.get().strip().lower()
+        hits = {s.get("fach") for s in st.spools if q and s.get("remaining_g", 0) > 0 and
+                q in f"{spool_label(s)} {s.get('note', '')}".lower()}
+        pad, frame = 10, 14
+        cw = (W - 2 * frame - pad * 3) / 4
+        ch = (H - 2 * frame - pad * 2 - 18) / 3
+        cv.create_rectangle(2, 2, W - 2, H - 20, fill="#f2efe9" if p is PALETTES["Hell"] else "#2a2723", outline="")
+        self.rg_cells = {}
+        for ri in range(KALLAX_ROWS):
+            for ci, col in enumerate(KALLAX_COLS):
+                f = f"{col}{ri + 1}"
+                x0 = frame + ci * (cw + pad)
+                y0 = frame + ri * (ch + pad)
+                x1, y1 = x0 + cw, y0 + ch
+                self.rg_cells[f] = (x0, y0, x1, y1)
+                inside = fach_spools(st.spools, f)
+                hit = f in hits
+                outline = p["acc"] if (hit or f == self.rg_sel) else p["border"]
+                cv.create_rectangle(x0, y0, x1, y1, fill=p["card"], outline=outline, width=4 if hit else (3 if f == self.rg_sel else 1))
+                cv.create_text(x0 + 8, y0 + 6, text=f, anchor="nw", fill=p["muted"], font=("Segoe UI", 10, "bold"))
+                n = len(inside)
+                cv.create_text(x1 - 8, y0 + 6, text=f"{n}/{cap}", anchor="ne", fill=p["warn"] if n >= cap else p["muted"], font=("Segoe UI", 9))
+                r = max(8, min(cw / 7, ch / 5))
+                per_row = max(1, int((cw - 16) // (2 * r + 6)))
+                for k, sp in enumerate(inside):
+                    cx = x0 + 10 + r + (k % per_row) * (2 * r + 6)
+                    cy = y0 + 30 + r + (k // per_row) * (2 * r + 6)
+                    if cy + r > y1 - 12:
+                        break
+                    dim = q and not (q in f"{spool_label(sp)} {sp.get('note', '')}".lower())
+                    cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=sp.get("color", "#888"),
+                                   outline=p["border"] if dim else p["ink"], width=1 if dim else 2,
+                                   stipple="gray25" if dim else "")
+                    cv.create_oval(cx - r / 3, cy - r / 3, cx + r / 3, cy + r / 3, fill=p["card"], outline="")
+                bw = (cw - 16) * min(1, n / cap)
+                cv.create_rectangle(x0 + 8, y1 - 9, x1 - 8, y1 - 5, fill=p["border"], outline="")
+                if bw:
+                    cv.create_rectangle(x0 + 8, y1 - 9, x0 + 8 + bw, y1 - 5, fill=p["warn"] if n >= cap else p["acc"], outline="")
+        loose = [s for s in st.spools if s.get("remaining_g", 0) > 0 and s.get("fach") not in FAECHER]
+        msg = f"{len(loose)} Spule(n) ohne Fach" if loose else "Alle Spulen haben ein Fach"
+        if q:
+            msg = (f"Gefunden in: {', '.join(sorted(h for h in hits if h))}" if any(hits) else "Nicht im Regal gefunden") + "   ·   " + msg
+        cv.create_text(6, H - 4, text=msg, anchor="sw", fill=p["muted"], font=("Segoe UI", 9))
+        # Seitenleiste
+        self.rg_list.delete(*self.rg_list.get_children())
+        if self.rg_sel:
+            inside = fach_spools(st.spools, self.rg_sel)
+            self.rg_title.config(text=f"Fach {self.rg_sel}")
+            free = cap - len(inside)
+            self.rg_info.config(text=f"{len(inside)} von {cap} Plätzen belegt · " + (f"{free} frei" if free > 0 else "voll"))
+            for sp in inside:
+                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
+                                    values=(spool_label(sp), fmt_g(sp["remaining_g"])))
+
+    # ---------- Tab: Planen (Druckwarteschlange + Einkaufsliste)
+    def build_plan(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Planen")
+        f.columnconfigure(0, weight=3)
+        f.columnconfigure(1, weight=2)
+        f.rowconfigure(1, weight=1)
+        hl = ttk.Frame(f)
+        hl.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(hl, text="Druckwarteschlange", style="H2.TLabel").pack(side="left")
+        ttk.Button(hl, text="Löschen", command=self.queue_del).pack(side="right")
+        ttk.Button(hl, text="Gedruckt → buchen", command=self.queue_done).pack(side="right", padx=6)
+        ttk.Button(hl, text="+ Geplanter Druck", style="Accent.TButton", command=self.queue_add).pack(side="right")
+        qf = ttk.Frame(f)
+        qf.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
+        self.qtv = self.make_tree(qf, ("name", "spule", "g", "zeit", "status"), ("Druck", "Spule", "Gramm", "Zeit", "Reicht?"),
+                                  (170, 200, 70, 80, 150), right=("g", "zeit"))
+        self.qtv.tag_configure("bad", foreground="#dc2626")
+        hr = ttk.Frame(f)
+        hr.grid(row=0, column=1, sticky="ew", pady=(0, 8))
+        ttk.Label(hr, text="Einkaufsliste", style="H2.TLabel").pack(side="left")
+        ttk.Button(hr, text="Kopieren", command=self.copy_shopping).pack(side="right")
+        self.shop = tk.Text(f, width=40, font=("Segoe UI", 10), bd=0, padx=12, pady=10, wrap="word")
+        self.shop.grid(row=1, column=1, sticky="nsew")
+
+    def queue_add(self, info=None):
+        if not self.store.spools:
+            messagebox.showinfo(APP_NAME, "Leg zuerst eine Spule an.")
+            return
+        r = UseDialog(self, self.current(), info, title="Geplanter Druck").show()
+        if r:
+            sp = r.pop("spool")
+            self.store.queue.append({"uid": new_uid(), "t": now_ms(), "name": r["name"], "grams": r["grams"],
+                                     "hours": r["hours"], "spool_uid": sp["uid"]})
+            self.persist()
+
+    def queue_done(self):
+        sel = self.qtv.selection()
+        q = next((x for x in self.store.queue if x["uid"] == (sel[0] if sel else "")), None)
+        if not q:
+            messagebox.showinfo(APP_NAME, "Bitte einen geplanten Druck auswählen.")
+            return
+        info = {"name": q["name"], "grams": q["grams"], "hours": q.get("hours", 0)}
+        r = UseDialog(self, self.store.by_uid(q["spool_uid"]), info).show()
+        if r:
+            self.store.queue.remove(q)
+            self.book(r)
+
+    def queue_del(self):
+        sel = self.qtv.selection()
+        q = next((x for x in self.store.queue if x["uid"] == (sel[0] if sel else "")), None)
+        if q and messagebox.askyesno(APP_NAME, f"„{q['name']}“ aus der Warteschlange löschen?"):
+            self.store.queue.remove(q)
+            self.persist()
+
+    def shopping_list(self):
+        st = self.store
+        low = st.settings["low_threshold_g"]
+        need = {}
+        for q in st.queue:
+            need[q["spool_uid"]] = need.get(q["spool_uid"], 0) + q["grams"]
+        groups = {}
+        for s in st.spools:
+            key = (s.get("brand", ""), s.get("material", ""), s.get("color_name", "") or s.get("color", ""))
+            g = groups.setdefault(key, {"rest": 0, "need": 0, "price": s.get("price", 0)})
+            g["rest"] += s.get("remaining_g", 0)
+            g["need"] += need.get(s.get("uid"), 0)
+        out = []
+        for (b, m, c), g in sorted(groups.items()):
+            left = g["rest"] - g["need"]
+            if left < low:
+                why = f"nur noch {fmt_g(max(g['rest'], 0))}" + (f", Warteschlange braucht {fmt_g(g['need'])}" if g["need"] else "")
+                out.append((f"{b} {m} {c}".strip(), why, g["price"]))
+        return out
+
+    def copy_shopping(self):
+        items = self.shopping_list()
+        txt = "Filament-Einkaufsliste\n" + "\n".join(f"- {n} ({w})" for n, w, _ in items) if items else "Nichts zu kaufen 🎉"
+        self.clipboard_clear()
+        self.clipboard_append(txt)
+        self.set_status("Einkaufsliste kopiert.")
+
+    def refresh_plan(self):
+        st = self.store
+        self.qtv.delete(*self.qtv.get_children())
+        left = {s["uid"]: s.get("remaining_g", 0) for s in st.spools}
+        for q in st.queue:
+            sp = st.by_uid(q["spool_uid"])
+            left[q["spool_uid"]] = left.get(q["spool_uid"], 0) - q["grams"]
+            ok = left[q["spool_uid"]] >= 0
+            status = "✓ reicht" if ok else f"⚠ fehlen {fmt_g(-left[q['spool_uid']])}"
+            self.qtv.insert("", "end", iid=q["uid"], tags=() if ok else ("bad",), values=(
+                q["name"], spool_label(sp) if sp else "(gelöscht)", fmt_g(q["grams"]),
+                fmt_h(q["hours"]) if q.get("hours") else "", status))
+        p = self.pal
+        self.shop.configure(bg=p["card"], fg=p["ink"], insertbackground=p["ink"])
+        self.shop.delete("1.0", "end")
+        items = self.shopping_list()
+        if not items:
+            self.shop.insert("end", "Alles da – nichts zu kaufen. 🎉\n\nHier erscheinen Sorten, von denen weniger als "
+                             f"{fmt_g(st.settings['low_threshold_g'])} übrig sind (geplante Drucke eingerechnet).")
+        for n, w, price in items:
+            self.shop.insert("end", f"☐  {n}\n", "b")
+            self.shop.insert("end", f"     {w}" + (f" · zuletzt {fmt_eur(price)}" if price else "") + "\n\n", "m")
+        self.shop.tag_configure("b", font=("Segoe UI", 10, "bold"))
+        self.shop.tag_configure("m", foreground=p["muted"])
+
+    # ---------- Rechtsklick-Menü & QR-Etiketten
+    def stock_menu(self, e):
+        row = self.tv.identify_row(e.y)
+        if row:
+            if row not in self.tv.selection():
+                self.tv.selection_set(row)
+            s = self.current()
+            m = tk.Menu(self, tearoff=0)
+            m.add_command(label="Verbrauch buchen", command=self.use_spool)
+            m.add_command(label="Nachwiegen", command=self.weigh_spool)
+            m.add_command(label="Getrocknet (heute)", command=self.mark_dried)
+            m.add_command(label="Eingeschweißt ⇄ offen", command=self.toggle_sealed)
+            m.add_separator()
+            m.add_command(label="Verlauf dieser Spule", command=lambda: self.show_spool_history(s))
+            m.add_command(label="Im Regal zeigen", command=lambda: self.show_in_regal(s))
+            m.add_command(label="QR-Etikett drucken", command=self.qr_labels)
+            m.add_separator()
+            m.add_command(label="Bearbeiten", command=self.edit_spool)
+            m.add_command(label="Duplizieren", command=self.dup_spool)
+            m.add_command(label="Löschen", command=self.del_spool)
+            m.tk_popup(e.x_root, e.y_root)
+
+    def show_in_regal(self, s):
+        self.rg_sel = s.get("fach") or None
+        self.rg_q.set(s.get("color_name") or "")
+        self.nb.select(self.tab_regal)
+        self.draw_regal()
+
+    def qr_labels(self):
+        sel = [self.store.get(int(i)) for i in self.tv.selection()]
+        spools = [s for s in sel if s] or sorted(self.store.spools, key=lambda s: s["id"])
+        if not spools:
+            return
+        cards = "".join(
+            f'<div class="l"><div class="q" data-u="{PAGES_URL}#s={s["uid"]}"></div><div class="t">'
+            f'<b>#{s["id"]} {html_esc(s.get("color_name", ""))}</b><br>{html_esc(s.get("brand", ""))} {html_esc(s.get("material", ""))}<br>'
+            + (f'{s["temp_nozzle"]:g} °C / {s.get("temp_bed") or 0:g} °C<br>' if s.get("temp_nozzle") else "")
+            + (f'Fach {s["fach"]}' if s.get("fach") else "")
+            + f'<span class="c" style="background:{html_esc(s.get("color", "#888"))}"></span></div></div>' for s in spools)
+        page = f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>QR-Etiketten</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<style>body{{font:12px system-ui,Segoe UI,sans-serif;margin:10mm}}.l{{display:inline-flex;gap:3mm;align-items:center;width:62mm;height:30mm;
+border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vertical-align:top;position:relative}}
+.q img{{width:26mm;height:26mm;display:block}}.t{{line-height:1.35}}.c{{position:absolute;right:2mm;top:2mm;width:5mm;height:5mm;border-radius:50%;border:1px solid #333}}
+@media print{{.hint{{display:none}}}}</style></head><body><p class="hint">Mit Strg+P drucken (Ränder: keine). Mit der Handy-Kamera scannen öffnet die Spule in der App.</p>
+{cards}<script>document.querySelectorAll('.q').forEach(e=>{{const q=qrcode(0,'M');q.addData(e.dataset.u);q.make();e.innerHTML=q.createImgTag(4,0);}});</script></body></html>"""
+        out = os.path.join(app_dir(), "QR-Etiketten.html")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(page)
+        webbrowser.open("file:///" + out.replace("\\", "/"))
+        self.set_status(f"{len(spools)} QR-Etikett(en) im Browser geöffnet – dort mit Strg+P drucken.")
+
     # ---------- Tab: Verlauf
     def build_history(self):
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="Verlauf")
+        self.tab_hist = f
         top = ttk.Frame(f)
         top.pack(fill="x", pady=(0, 8))
         self.lbl_hist = ttk.Label(top, text="", style="H2.TLabel")
         self.lbl_hist.pack(side="left")
         ttk.Button(top, text="Eintrag rückgängig machen", command=self.undo_hist).pack(side="right")
+        self.h_filter = ttk.Combobox(top, state="readonly", width=34)
+        self.h_filter.pack(side="right", padx=10)
+        self.h_filter.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        ttk.Label(top, text="Spule:").pack(side="right")
         cols = ("datum", "druck", "spule", "gramm", "zeit", "kosten")
         heads = ("Datum", "Druck", "Spule", "Gramm", "Zeit", "Kosten")
         self.htv = self.make_tree(f, cols, heads, (130, 240, 260, 80, 100, 90), right=("gramm", "zeit", "kosten"))
+        self.htv.tag_configure("failed", foreground="#dc2626")
+
+    def show_spool_history(self, s):
+        self.refresh()
+        vals = list(self.h_filter["values"])
+        lbl = spool_label(s)
+        if lbl in vals:
+            self.h_filter.set(lbl)
+        self.nb.select(self.tab_hist)
+        self.refresh()
 
     def undo_hist(self):
         sel = self.htv.selection()
         if not sel:
             messagebox.showinfo(APP_NAME, "Bitte einen Eintrag auswählen.")
             return
-        h = self.store.history[int(sel[0])]
+        h = next((x for x in self.store.history if x.get("uid") == sel[0]), None)
+        if not h:
+            return
         if not messagebox.askyesno(APP_NAME, f"„{h['name']}“ löschen und {fmt_g(h['grams'])} zurückbuchen?"):
             return
         self.store.history.remove(h)       # Restmenge wird automatisch neu berechnet
@@ -1662,11 +2155,16 @@ class App(tk.Tk):
         charts.columnconfigure(0, weight=3)
         charts.columnconfigure(1, weight=2)
         charts.rowconfigure(0, weight=1)
+        charts.rowconfigure(1, weight=1)
         self.cv_month = tk.Canvas(charts, highlightthickness=0, bd=0)
-        self.cv_month.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        self.cv_month.grid(row=0, column=0, sticky="nsew", padx=(0, 10), pady=(0, 10))
         self.cv_mat = tk.Canvas(charts, highlightthickness=0, bd=0)
-        self.cv_mat.grid(row=0, column=1, sticky="nsew")
-        for cv in (self.cv_month, self.cv_mat):
+        self.cv_mat.grid(row=0, column=1, sticky="nsew", pady=(0, 10))
+        self.cv_col = tk.Canvas(charts, highlightthickness=0, bd=0)
+        self.cv_col.grid(row=1, column=1, sticky="nsew")
+        self.cv_ach = tk.Canvas(charts, highlightthickness=0, bd=0)
+        self.cv_ach.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+        for cv in (self.cv_month, self.cv_mat, self.cv_col, self.cv_ach):
             cv.bind("<Configure>", lambda e: self.draw_stats())
 
     def stats_data(self):
@@ -1745,6 +2243,53 @@ class App(tk.Tk):
         self.kpis["Kosten"].config(text=fmt_eur(tc))
         self.kpis["Drucke"].config(text=str(n))
         self.kpis["Ø pro Druck"].config(text=f"{fmt_g(tg / n)} · {fmt_eur(tc / n)}" if n else "–")
+
+        # Farben
+        cv = self.cv_col
+        cv.configure(bg=p["card"])
+        cv.delete("all")
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W > 50 and H > 60:
+            cv.create_text(16, 16, text="Meistverdruckte Farben", anchor="nw", fill=p["ink"], font=("Segoe UI", 11, "bold"))
+            cols = {}
+            for h in self.store.history:
+                sp = self.store.by_uid(h.get("spool_uid")) or {}
+                k = (sp.get("color_name") or "?", sp.get("color", "#888"))
+                cols[k] = cols.get(k, 0) + h["grams"]
+            items = sorted(cols.items(), key=lambda x: -x[1])[:6]
+            mx = max([v for _, v in items], default=1) or 1
+            y = 48
+            for (name, hexc), v in items:
+                if y + 22 > H:
+                    break
+                cv.create_oval(16, y, 32, y + 16, fill=hexc, outline=p["border"])
+                cv.create_text(40, y + 8, text=name, anchor="w", fill=p["ink"], font=("Segoe UI", 10))
+                cv.create_text(W - 16, y + 8, text=fmt_g(v), anchor="e", fill=p["muted"], font=("Segoe UI", 10))
+                x0 = 130
+                cv.create_rectangle(x0, y + 5, x0 + max(3, (W - x0 - 80) * v / mx), y + 11, fill=hexc, outline="")
+                y += 26
+            if not items:
+                cv.create_text(W / 2, H / 2, text="–", fill=p["muted"])
+
+        # Erfolge
+        cv = self.cv_ach
+        cv.configure(bg=p["card"])
+        cv.delete("all")
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W > 50 and H > 60:
+            ach = achievements(self.store)
+            got = sum(1 for a in ach if a[2])
+            cv.create_text(16, 16, text=f"Erfolge  {got}/{len(ach)}", anchor="nw", fill=p["ink"], font=("Segoe UI", 11, "bold"))
+            colw = max(1, (W - 32) // 2)
+            for i, (title, desc, ok, prog) in enumerate(ach):
+                cx = 16 + (i % 2) * colw
+                cy = 46 + (i // 2) * 34
+                if cy + 30 > H:
+                    break
+                cv.create_text(cx, cy, text="★" if ok else "☆", anchor="nw", fill=p["acc"] if ok else p["border"], font=("Segoe UI", 15))
+                cv.create_text(cx + 24, cy, text=title, anchor="nw", fill=p["ink"] if ok else p["muted"], font=("Segoe UI", 10, "bold"))
+                cv.create_text(cx + 24, cy + 16, text=desc + ("" if ok or not prog else f"  ({prog})"), anchor="nw",
+                               fill=p["muted"], font=("Segoe UI", 8))
 
     # ---------- Tab: Kostenrechner
     def build_calc(self):
@@ -1890,6 +2435,7 @@ class App(tk.Tk):
         self.s_theme.grid(row=r[0], column=1, sticky="w")
         r[0] += 1
         entry("Warnung unter (g)", "low_threshold_g")
+        entry("Spulen pro Kallax-Fach", "fach_capacity")
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
@@ -2085,6 +2631,8 @@ class App(tk.Tk):
             "id": lambda s: s["id"], "farbe": lambda s: s.get("color_name", "").lower(),
             "material": lambda s: s.get("material", ""), "hersteller": lambda s: s.get("brand", "").lower(),
             "ort": lambda s: s.get("location", "").lower(), "rest": lambda s: s["remaining_g"],
+            "fach": lambda s: (FAECHER.index(s["fach"]) if s.get("fach") in FAECHER else 99),
+            "temp": lambda s: s.get("temp_nozzle") or 0,
             "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: -1 if s.get("sealed") else dry_status(s, st.settings)[0],
             "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(),
         }[self.sort_key]
@@ -2093,7 +2641,7 @@ class App(tk.Tk):
         sel = self.tv.selection()
         self.tv.delete(*self.tv.get_children())
         for s in rows:
-            hay = f"{spool_label(s)} {s.get('note', '')} {s.get('location', '')}".lower()
+            hay = f"{spool_label(s)} {s.get('note', '')} {s.get('location', '')} {s.get('fach', '')}".lower()
             if q and q not in hay:
                 continue
             days, overdue = dry_status(s, st.settings)
@@ -2107,8 +2655,9 @@ class App(tk.Tk):
                 dry_txt = ("⚠ " if overdue else "") + (f"{days} Tg." + ("" if s.get("dried") else " (offen)"))
             self.tv.insert("", "end", iid=str(s["id"]), tags=tags, image=self.swatch(s.get("color", "#888888")), values=(
                 s["id"], s.get("color_name") or s.get("color", ""), s.get("material", ""), s.get("brand", ""),
-                s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
-                dry_txt, f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
+                s.get("fach", ""), s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
+                dry_txt, (f"{s['temp_nozzle']:g}/{s.get('temp_bed') or 0:g}" if s.get("temp_nozzle") else ""),
+                f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
         self.after_idle(self.place_watermark)
         keep = [i for i in sel if self.tv.exists(i)]
         if keep:
@@ -2131,15 +2680,28 @@ class App(tk.Tk):
             sub += " · Ordner-Wächter an"
         self.lbl_sub.config(text=sub if st.spools else "Leg mit „+ Neue Spule“ deine erste Spule an.")
 
+        labels = ["Alle Spulen"] + [spool_label(x) for x in sorted(st.spools, key=lambda x: x["id"])]
+        self.h_filter["values"] = labels
+        if self.h_filter.get() not in labels:
+            self.h_filter.set("Alle Spulen")
+        flt = self.h_filter.get()
+        fs = next((x for x in st.spools if spool_label(x) == flt), None)
+        hist = [h for h in st.history if not fs or h.get("spool_uid") == fs.get("uid")]
         self.htv.delete(*self.htv.get_children())
-        for i, h in enumerate(st.history):
+        for h in hist:
             cost = h.get("cost_material", 0) + h.get("cost_power", 0)
-            self.htv.insert("", "end", iid=str(i), values=(
-                h.get("date", ""), h.get("name", ""), h.get("spool", ""), fmt_g(h["grams"]),
+            name = ("✗ Fehldruck: " if h.get("failed") else "") + h.get("name", "")
+            self.htv.insert("", "end", iid=h["uid"], tags=("failed",) if h.get("failed") else (), values=(
+                h.get("date", ""), name, h.get("spool", ""), fmt_g(h["grams"]),
                 fmt_h(h["hours"]) if h.get("hours") else "", fmt_eur(cost)))
-        tg = sum(h["grams"] for h in st.history)
-        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in st.history)
-        self.lbl_hist.config(text=f"{len(st.history)} Drucke · {fmt_g(tg)} verbraucht · {fmt_eur(tc)}")
+        tg = sum(h["grams"] for h in hist)
+        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in hist)
+        nf = sum(1 for h in hist if h.get("failed"))
+        self.lbl_hist.config(text=f"{len(hist)} Drucke · {fmt_g(tg)} verbraucht · {fmt_eur(tc)}" + (f" · {nf} Fehldrucke" if nf else ""))
+        if hasattr(self, "qtv"):
+            self.refresh_plan()
+        if hasattr(self, "rg_cv"):
+            self.draw_regal()
 
         if hasattr(self, "s_brands") and self.focus_get() is not self.s_brands:
             want = "\n".join(st.settings.get("custom_brands", []))

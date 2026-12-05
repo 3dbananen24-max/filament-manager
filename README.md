@@ -18,6 +18,11 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 
 ## Funktionen
 
+- **Kallax-Regal (4×3)**: Fach pro Spule, Regal-Ansicht mit Farben, „Wo ist meine Spule?“, Füllstand pro Fach, automatischer Fach-Vorschlag
+- **Planen**: Druckwarteschlange (prüft, ob das Filament reicht) und automatische Einkaufsliste
+- **Drucktemperaturen** pro Spule, **Fehldrucke** erfassen (nur gedruckter Anteil wird abgezogen), **Verlauf pro Spule**
+- **Erfolge** und **meistverdruckte Farben** in der Statistik, **QR-Etiketten** für die Spulen, **CSV-Import** (z. B. Bestellungen)
+
 - **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Verlauf, Statistik)
 
 - **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
