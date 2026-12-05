@@ -1,0 +1,6 @@
+filament_data.json
+filament_data.json.tmp
+__pycache__/
+build/
+dist/
+*.spec

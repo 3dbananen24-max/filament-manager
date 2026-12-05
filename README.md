@@ -1,0 +1,32 @@
+# Filament-Manager
+
+Windows-Programm für 3D-Druck-Filament: Spulen-Lager, Verbrauch direkt aus Slicer-Dateien, Trocknungs-Erinnerung, Kostenrechner, Statistik und Sync nach Home Assistant.
+
+## Download
+
+**[Neueste Filament-Manager.exe herunterladen](../../releases/latest)** – einfach starten, Python wird nicht benötigt.
+
+Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actions*).
+
+> Windows zeigt beim ersten Start evtl. „Der Computer wurde durch Windows geschützt“, weil die EXE nicht signiert ist. Dann auf **Weitere Informationen → Trotzdem ausführen** klicken.
+
+## Funktionen
+
+- **Lager** mit Farbmuster, Restgramm, Füllstand, Lagerort, Suche und CSV-Export
+- **Verbrauch buchen** – manuell oder aus `.gcode` / gesliced `.3mf` (Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, Bambu Studio, Cura, Simplify3D): Gramm, Druckzeit, Material und Farbe werden ausgelesen, die passende Spule wird vorgeschlagen
+- **Ordner-Wächter** – neue Slicer-Dateien im Export-Ordner werden erkannt und zum Buchen angeboten
+- **Nachwiegen** – Waagenwert minus Leerspule = echter Rest
+- **Trocknungs-Erinnerung** – PETG/TPU/Nylon/PC/ASA nach 30, Rest nach 90 Tagen (einstellbar)
+- **Warnung beim Start** bei fast leeren Spulen oder fälligem Trocknen
+- **Verlauf** mit Rückgängig, **Statistik** pro Monat und Material
+- **Kostenrechner** mit Strom, Aufschlag für Fehldrucke und Stückzahl
+- **Hell / Dunkel**
+- **Home Assistant**: `sensor.filament_gesamt` und `sensor.filament_spule_<Nr>` (Gramm)
+
+## Daten
+
+Alles wird in `filament_data.json` neben dem Programm gespeichert. Beim Update einfach die EXE ersetzen – die Datei bleibt.
+
+## Ohne EXE starten
+
+Python 3.8+ installieren („Add Python to PATH“ anhaken), dann `Filament-Manager starten.bat` doppelklicken.

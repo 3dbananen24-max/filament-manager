@@ -1,0 +1,47 @@
+name: EXE bauen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PyInstaller installieren
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: EXE bauen
+        run: python -m PyInstaller --onefile --windowed --icon filament.ico --name Filament-Manager filament_manager.py
+
+      - name: Version auslesen
+        id: ver
+        shell: bash
+        run: echo "v=$(grep -m1 'APP_VERSION = ' filament_manager.py | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Als Download hochladen (Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Filament-Manager
+          path: dist/Filament-Manager.exe
+
+      - name: Release "neueste Version" aktualisieren
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/Filament-Manager.exe filament.ico \
+            --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)" \
+            --notes "Automatisch gebaut aus Commit ${GITHUB_SHA::7}. Einfach Filament-Manager.exe herunterladen und starten - Python wird nicht benötigt." \
+            --latest

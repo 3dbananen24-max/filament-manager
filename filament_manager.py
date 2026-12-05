@@ -1,0 +1,1394 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Filament-Manager 2.0
+- Spulen-Lager mit Farbmuster, Füllstand, Lagerort und Trocknungs-Erinnerung
+- Verbrauch buchen, direkt aus Slicer-Dateien (.gcode / .3mf) gelesen
+- Ordner-Wächter: neue Slicer-Dateien werden erkannt und zum Buchen angeboten
+- Nachwiegen, Verlauf mit Rückgängig, Kostenrechner, Statistik
+- Hell / Dunkel, Warnung beim Start, Sync nach Home Assistant
+
+Benötigt nur Python 3.8+ (tkinter ist bei Windows-Python dabei).
+Daten liegen in "filament_data.json" neben dem Programm.
+"""
+
+import csv
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.request
+import urllib.error
+import zipfile
+from datetime import datetime, date
+import tkinter as tk
+from tkinter import ttk, messagebox, colorchooser, filedialog
+
+APP_NAME = "Filament-Manager"
+APP_VERSION = "2.0"
+MATERIALS = ["PLA", "PLA+", "PLA Silk", "PLA Matte", "PETG", "ABS", "ASA", "TPU", "PC", "Nylon", "Sonstiges"]
+SENSITIVE = ("PETG", "TPU", "NYLON", "PA", "PC", "ASA")          # ziehen schnell Feuchtigkeit
+DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20, "NYLON": 1.14, "PA": 1.14}
+SLICER_EXT = (".gcode", ".gco", ".g", ".3mf")
+
+DEFAULT_SETTINGS = {
+    "theme": "Hell",
+    "low_threshold_g": 150,
+    "start_warning": True,
+    "dry_days_sensitive": 30,
+    "dry_days_normal": 90,
+    "power_price_kwh": 0.35,
+    "printer_watts": 120,
+    "failure_markup_pct": 0,
+    "watch_enabled": False,
+    "watch_folder": "",
+    "ha_url": "http://homeassistant.local:8123",
+    "ha_token": "",
+    "ha_auto_sync": False,
+}
+
+PALETTES = {
+    "Hell": dict(bg="#f4f5f7", card="#ffffff", ink="#1d2128", muted="#6b7280", acc="#e4572e", acc2="#c94420",
+                 field="#ffffff", head="#e9ebef", border="#cfd4dc", low="#fde8e4", warn="#b45309", btn="#e9ebef"),
+    "Dunkel": dict(bg="#16181d", card="#20232a", ink="#e6e8eb", muted="#9aa1ab", acc="#ff6b3d", acc2="#e0552a",
+                   field="#262a32", head="#2a2e37", border="#3a404b", low="#4a2620", warn="#f5b14c", btn="#2a2e37"),
+}
+
+ICON_PNG_B64 = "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"
+
+
+# ----------------------------------------------------------------- Speicher
+def app_dir():
+    if getattr(sys, "frozen", False):          # als .exe gebaut
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+DATA_FILE = os.path.join(app_dir(), "filament_data.json")
+
+
+def today():
+    return date.today().isoformat()
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.spools, self.history, self.handled = [], [], []
+        self.settings = dict(DEFAULT_SETTINGS)
+        self.next_id = 1
+        self.load()
+
+    def load(self):
+        if not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            self.spools = d.get("spools", [])
+            self.history = d.get("history", [])
+            self.handled = d.get("handled_files", [])
+            self.settings.update(d.get("settings", {}))
+            self.next_id = d.get("next_id", max([s["id"] for s in self.spools], default=0) + 1)
+            for s in self.spools:                       # ältere Daten ergänzen
+                s.setdefault("location", "")
+                s.setdefault("dried", "")
+                s.setdefault("added", today())
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"spools": self.spools, "history": self.history, "handled_files": self.handled[-500:],
+                       "settings": self.settings, "next_id": self.next_id}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    def get(self, sid):
+        return next((s for s in self.spools if s["id"] == sid), None)
+
+    def new_id(self):
+        i = self.next_id
+        self.next_id += 1
+        return i
+
+    def locations(self):
+        return sorted({s.get("location", "") for s in self.spools if s.get("location")} | {"im Drucker"})
+
+
+# ----------------------------------------------------------------- Helfer
+def num(text, default=None):
+    try:
+        return float(str(text).replace(",", ".").strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def fmt_g(g):
+    return f"{g:,.0f} g".replace(",", ".")
+
+
+def fmt_eur(v):
+    return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fmt_h(h):
+    m = round(h * 60)
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def spool_label(s):
+    return " ".join(x for x in [f"#{s['id']}", s.get("brand", ""), s.get("material", ""), s.get("color_name", "")] if x)
+
+
+def price_per_g(s):
+    w = s.get("net_g") or 0
+    return (s.get("price") or 0) / w if w else 0
+
+
+def bar(pct, width=12):
+    pct = max(0, min(1, pct))
+    full = round(pct * width)
+    return "█" * full + "░" * (width - full) + f" {pct * 100:3.0f} %"
+
+
+def is_sensitive(material):
+    m = (material or "").upper()
+    return any(m.startswith(x) for x in SENSITIVE)
+
+
+def dry_status(s, settings):
+    """(Tage seit trocken/geöffnet, überfällig?)"""
+    ref = s.get("dried") or s.get("added") or today()
+    try:
+        days = (date.today() - date.fromisoformat(ref)).days
+    except ValueError:
+        days = 0
+    limit = settings["dry_days_sensitive"] if is_sensitive(s.get("material")) else settings["dry_days_normal"]
+    return days, days > limit and s.get("remaining_g", 0) > 0
+
+
+def hex_rgb(h):
+    h = (h or "").strip().lstrip("#")
+    if len(h) >= 6:
+        try:
+            return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        except ValueError:
+            pass
+    return None
+
+
+# ----------------------------------------------------------------- Slicer-Dateien lesen
+def parse_duration(text):
+    total = 0.0
+    for n, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])", text.lower()):
+        total += float(n) * {"d": 24, "h": 1, "m": 1 / 60, "s": 1 / 3600}[unit]
+    return total
+
+
+def _sum_numbers(text):
+    return sum(float(x) for x in re.findall(r"\d+(?:\.\d+)?", text))
+
+
+def parse_gcode_text(t):
+    """Liest Metadaten von PrusaSlicer, OrcaSlicer, Anycubic Slicer Next, Bambu Studio, Cura, Simplify3D."""
+    r = {}
+    m = re.search(r";\s*(?:total\s+)?filament (?:used|weight) \[g\]\s*[=:]\s*([\d.,\s]+)", t, re.I)
+    if m:
+        r["grams"] = _sum_numbers(m.group(1).replace(",", " "))
+    m = re.search(r";\s*Plastic weight:\s*([\d.]+)\s*g", t, re.I) if "grams" not in r else None
+    if m:
+        r["grams"] = float(m.group(1))
+    m = re.search(r";\s*filament used \[mm\]\s*[=:]\s*([\d.,\s]+)", t, re.I)
+    if m:
+        r["length_mm"] = _sum_numbers(m.group(1).replace(",", " "))
+    else:
+        m = re.search(r";\s*Filament used:\s*([\d.,\s]+)m", t, re.I)           # Cura (Meter)
+        if m:
+            r["length_mm"] = _sum_numbers(m.group(1).replace(",", " ")) * 1000
+        else:
+            m = re.search(r";\s*Filament length:\s*([\d.]+)\s*mm", t, re.I)    # Simplify3D
+            if m:
+                r["length_mm"] = float(m.group(1))
+
+    for pat in (r";\s*total estimated time\s*[:=]\s*([^;\n]+)",
+                r";\s*estimated printing time \(normal mode\)\s*=\s*([^\n]+)",
+                r";\s*Build time:\s*([^\n]+)"):
+        m = re.search(pat, t, re.I)
+        if m:
+            h = parse_duration(m.group(1).replace("hours", "h").replace("hour", "h").replace("minutes", "m").replace("minute", "m"))
+            if h:
+                r["hours"] = h
+                break
+    if "hours" not in r:
+        m = re.search(r";\s*(?:PRINT\.)?TIME:\s*(\d+)", t)                       # Cura (Sekunden)
+        if m:
+            r["hours"] = int(m.group(1)) / 3600
+
+    m = re.search(r";\s*filament_type\s*=\s*([^\n;]+)", t, re.I)
+    if m:
+        r["material"] = m.group(1).strip()
+    m = re.search(r";\s*filament_colou?r\s*=\s*(#[0-9a-fA-F]{6})", t, re.I)
+    if m:
+        r["color"] = m.group(1)
+    m = re.search(r";\s*filament_density\s*=\s*([\d.]+)", t, re.I)
+    if m and float(m.group(1)) > 0:
+        r["density"] = float(m.group(1))
+    m = re.search(r";\s*filament_diameter\s*=\s*([\d.]+)", t, re.I)
+    if m:
+        r["diameter"] = float(m.group(1))
+    if re.search(r"OrcaSlicer|Anycubic", t):
+        r["slicer"] = "Orca / Anycubic Slicer"
+    elif "PrusaSlicer" in t:
+        r["slicer"] = "PrusaSlicer"
+    elif "BambuStudio" in t:
+        r["slicer"] = "Bambu Studio"
+    elif ";FLAVOR:" in t or "Cura" in t:
+        r["slicer"] = "Cura"
+    return r
+
+
+def read_head_tail(f, head=262144, tail=524288):
+    f.seek(0, 2)
+    size = f.tell()
+    f.seek(0)
+    if size <= head + tail:
+        return f.read().decode("utf-8", "ignore")
+    a = f.read(head)
+    f.seek(size - tail)
+    return (a + b"\n" + f.read()).decode("utf-8", "ignore")
+
+
+def parse_slicer_file(path):
+    r = {}
+    if path.lower().endswith(".3mf"):
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            gc = [n for n in names if n.lower().endswith(".gcode")]
+            if gc:
+                with z.open(gc[0]) as f:
+                    r = parse_gcode_text(f.read().decode("utf-8", "ignore"))
+            info = next((n for n in names if n.lower().endswith("slice_info.config")), None)
+            if info:
+                x = z.read(info).decode("utf-8", "ignore")
+                m = re.search(r'key="weight"\s+value="([\d.]+)"', x)
+                if m and float(m.group(1)) > 0:
+                    r.setdefault("grams", float(m.group(1)))
+                m = re.search(r'key="prediction"\s+value="(\d+)"', x)
+                if m:
+                    r.setdefault("hours", int(m.group(1)) / 3600)
+                m = re.search(r'<filament[^>]*type="([^"]+)"', x)
+                if m:
+                    r.setdefault("material", m.group(1))
+                m = re.search(r'<filament[^>]*color="(#[0-9A-Fa-f]{6})', x)
+                if m:
+                    r.setdefault("color", m.group(1))
+            if not gc and not info:
+                raise ValueError("Diese 3MF-Datei ist nicht gesliced (Projektdatei ohne Druckdaten).\n"
+                                 "Bitte zuerst slicen und als G-Code bzw. „gesliced 3MF“ exportieren.")
+    else:
+        with open(path, "rb") as f:
+            r = parse_gcode_text(read_head_tail(f))
+
+    if "grams" not in r and r.get("length_mm"):           # Länge → Gramm umrechnen
+        d = r.get("diameter", 1.75)
+        dens = r.get("density") or DENSITY.get((r.get("material") or "PLA").upper().split()[0], 1.24)
+        r["grams"] = r["length_mm"] / 10 * 3.14159265 * (d / 20) ** 2 * dens
+    if not r.get("grams"):
+        raise ValueError("In der Datei wurde kein Filamentverbrauch gefunden.")
+    name = os.path.basename(path)
+    for ext in (".gcode.3mf", ".3mf", ".gcode", ".gco", ".g"):
+        if name.lower().endswith(ext):
+            name = name[: -len(ext)]
+            break
+    r["name"] = name
+    return r
+
+
+def suggest_spool(spools, info, fallback=None):
+    """Passende Spule zu Material + Farbe aus der Slicer-Datei finden."""
+    best, score_best = fallback, 0
+    want = hex_rgb(info.get("color"))
+    mat = (info.get("material") or "").upper().split()[0] if info.get("material") else ""
+    for s in spools:
+        if s.get("remaining_g", 0) <= 0:
+            continue
+        sc = 0
+        if mat and (s.get("material", "").upper().startswith(mat)):
+            sc += 3
+        have = hex_rgb(s.get("color"))
+        if want and have:
+            dist = sum((a - b) ** 2 for a, b in zip(want, have)) ** 0.5
+            sc += 4 if dist < 40 else 2 if dist < 90 else 0
+        if "drucker" in s.get("location", "").lower():
+            sc += 1
+        if s.get("remaining_g", 0) >= info.get("grams", 0):
+            sc += 0.5
+        if sc > score_best:
+            best, score_best = s, sc
+    return best
+
+
+# ----------------------------------------------------------------- Home Assistant
+def ha_push(settings, spools, done):
+    url = settings.get("ha_url", "").rstrip("/")
+    token = settings.get("ha_token", "").strip()
+    if not url or not token:
+        done(False, "Home Assistant: URL oder Token fehlt (Einstellungen).")
+        return
+
+    def post(entity, state, attrs):
+        body = json.dumps({"state": state, "attributes": attrs}).encode("utf-8")
+        req = urllib.request.Request(f"{url}/api/states/{entity}", data=body, method="POST",
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            r.read()
+
+    def run():
+        try:
+            total = 0
+            for s in spools:
+                rest = round(s.get("remaining_g", 0))
+                total += rest
+                days, overdue = dry_status(s, settings)
+                post(f"sensor.filament_spule_{s['id']}", rest, {
+                    "unit_of_measurement": "g", "state_class": "measurement",
+                    "friendly_name": f"Filament {spool_label(s)}", "icon": "mdi:printer-3d-nozzle",
+                    "material": s.get("material", ""), "farbe": s.get("color_name", ""),
+                    "hersteller": s.get("brand", ""), "lagerort": s.get("location", ""),
+                    "prozent": round(100 * rest / (s.get("net_g") or 1)),
+                    "trocken_seit_tagen": days, "trocknen_faellig": overdue})
+            post("sensor.filament_gesamt", total, {
+                "unit_of_measurement": "g", "state_class": "measurement",
+                "friendly_name": "Filament gesamt", "icon": "mdi:printer-3d", "spulen": len(spools)})
+            done(True, f"Home Assistant aktualisiert ({len(spools)} Spulen, {fmt_g(total)} gesamt).")
+        except urllib.error.HTTPError as e:
+            done(False, "Home Assistant: " + ("Token ungültig (401)." if e.code == 401 else f"HTTP-Fehler {e.code}."))
+        except Exception as e:
+            done(False, f"Home Assistant nicht erreichbar: {e}")
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def dark_titlebar(win, dark):
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        v = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v)) == 0:
+                break
+    except Exception:
+        pass
+
+
+# ----------------------------------------------------------------- Dialoge
+class Dialog(tk.Toplevel):
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.app = parent
+        self.title(title)
+        self.transient(parent)
+        self.resizable(False, False)
+        self.configure(bg=parent.pal["bg"])
+        dark_titlebar(self, parent.store.settings["theme"] == "Dunkel")
+        self.result = None
+        self.body = ttk.Frame(self, padding=16)
+        self.body.pack(fill="both", expand=True)
+        self.row = 0
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def field(self, label, value="", width=30, widget=None):
+        ttk.Label(self.body, text=label).grid(row=self.row, column=0, sticky="w", pady=4, padx=(0, 12))
+        if widget is None:
+            var = tk.StringVar(value=str(value))
+            widget = ttk.Entry(self.body, textvariable=var, width=width)
+            widget.var = var
+        widget.grid(row=self.row, column=1, sticky="ew", pady=4)
+        self.row += 1
+        return widget
+
+    def buttons(self, ok_text="Speichern"):
+        f = ttk.Frame(self.body)
+        f.grid(row=self.row, column=0, columnspan=3, sticky="e", pady=(14, 0))
+        ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(f, text=ok_text, style="Accent.TButton", command=self.ok).pack(side="right")
+        self.bind("<Return>", lambda e: self.ok())
+
+    def show(self):
+        self.update_idletasks()
+        p = self.master
+        x = p.winfo_rootx() + (p.winfo_width() - self.winfo_width()) // 2
+        y = p.winfo_rooty() + (p.winfo_height() - self.winfo_height()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.grab_set()
+        self.lift()
+        self.focus_force()
+        self.wait_window()
+        return self.result
+
+    def ok(self):
+        raise NotImplementedError
+
+
+class SpoolDialog(Dialog):
+    def __init__(self, parent, spool=None):
+        super().__init__(parent, "Spule bearbeiten" if spool else "Neue Spule")
+        s = spool or {"brand": "Anycubic", "material": "PLA", "color_name": "", "color": "#888888",
+                      "net_g": 1000, "remaining_g": 1000, "empty_g": 150, "price": 18.99,
+                      "diameter": 1.75, "note": "", "location": "", "dried": ""}
+        self.is_new = spool is None
+        self.e_brand = self.field("Hersteller", s.get("brand", ""))
+        cb = ttk.Combobox(self.body, values=MATERIALS, width=28)
+        cb.set(s.get("material", "PLA"))
+        self.e_mat = self.field("Material", widget=cb)
+        self.e_cname = self.field("Farbe (Name)", s.get("color_name", ""))
+
+        self.color = s.get("color", "#888888")
+        cf = ttk.Frame(self.body)
+        self.swatch = tk.Label(cf, width=4, bg=self.color, relief="solid", bd=1)
+        self.swatch.pack(side="left")
+        ttk.Button(cf, text="Farbe wählen …", command=self.pick).pack(side="left", padx=8)
+        self.field("Farbmuster", widget=cf)
+
+        lc = ttk.Combobox(self.body, values=parent.store.locations(), width=28)
+        lc.set(s.get("location", ""))
+        self.e_loc = self.field("Lagerort", widget=lc)
+        self.e_net = self.field("Netto-Gewicht neu (g)", f"{s.get('net_g', 1000):g}")
+        self.e_rest = self.field("Restmenge (g)", f"{s.get('remaining_g', 1000):g}")
+        self.e_empty = self.field("Leerspule wiegt (g)", f"{s.get('empty_g', 150):g}")
+        self.e_price = self.field("Preis pro Spule (€)", f"{s.get('price', 0):g}".replace(".", ","))
+        self.e_dia = self.field("Durchmesser (mm)", f"{s.get('diameter', 1.75):g}".replace(".", ","))
+        self.e_dried = self.field("Zuletzt getrocknet (JJJJ-MM-TT)", s.get("dried", ""))
+        self.e_note = self.field("Notiz", s.get("note", ""))
+        if self.is_new:
+            self.e_net.var.trace_add("write", lambda *_: self.e_rest.var.set(self.e_net.var.get()))
+        self.buttons()
+        self.e_cname.focus_set()
+
+    def pick(self):
+        c = colorchooser.askcolor(color=self.color, parent=self)[1]
+        if c:
+            self.color = c
+            self.swatch.config(bg=c)
+
+    def ok(self):
+        net, rest = num(self.e_net.var.get()), num(self.e_rest.var.get())
+        empty, price = num(self.e_empty.var.get(), 0), num(self.e_price.var.get(), 0)
+        dried = self.e_dried.var.get().strip()
+        if not net or net <= 0 or rest is None or rest < 0:
+            messagebox.showwarning(APP_NAME, "Bitte gültige Gewichte eingeben.", parent=self)
+            return
+        if dried:
+            try:
+                date.fromisoformat(dried)
+            except ValueError:
+                messagebox.showwarning(APP_NAME, "Datum bitte als JJJJ-MM-TT, z. B. 2026-12-05.", parent=self)
+                return
+        self.result = {"brand": self.e_brand.var.get().strip(), "material": self.e_mat.get().strip(),
+                       "color_name": self.e_cname.var.get().strip(), "color": self.color,
+                       "location": self.e_loc.get().strip(), "net_g": net, "remaining_g": rest,
+                       "empty_g": empty, "price": price, "diameter": num(self.e_dia.var.get(), 1.75),
+                       "dried": dried, "note": self.e_note.var.get().strip()}
+        self.destroy()
+
+
+class UseDialog(Dialog):
+    """Verbrauch buchen – manuell oder aus einer Slicer-Datei."""
+
+    def __init__(self, parent, spool, info=None, title="Verbrauch buchen"):
+        super().__init__(parent, title)
+        self.settings = parent.store.settings
+        self.spools = [s for s in parent.store.spools if s.get("remaining_g", 0) > 0] or list(parent.store.spools)
+        if spool and spool not in self.spools:
+            self.spools.insert(0, spool)
+
+        top = ttk.Frame(self.body)
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        ttk.Button(top, text="Aus Slicer-Datei laden …", style="Accent.TButton", command=self.load_file).pack(side="left")
+        self.src = ttk.Label(top, text="  .gcode oder .3mf", style="Muted.TLabel")
+        self.src.pack(side="left")
+        self.row = 1
+
+        self.cb = ttk.Combobox(self.body, state="readonly", width=40, values=[self.label(s) for s in self.spools])
+        self.field("Spule", widget=self.cb)
+        if spool in self.spools:
+            self.cb.current(self.spools.index(spool))
+        elif self.spools:
+            self.cb.current(0)
+        self.cb.bind("<<ComboboxSelected>>", self.update_info)
+        self.e_name = self.field("Druck / Modell", "")
+        self.e_g = self.field("Verbrauch (g)", "")
+        self.e_h = self.field("Druckzeit (Stunden)", "")
+        self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
+        self.info.grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.row += 1
+        for e in (self.e_g, self.e_h):
+            e.var.trace_add("write", self.update_info)
+        self.buttons("Buchen")
+        self.e_name.focus_set()
+        self.file_info = {}
+        if info:
+            self.apply(info)
+
+    @staticmethod
+    def label(s):
+        loc = f" · {s['location']}" if s.get("location") else ""
+        return f"{spool_label(s)}  ({fmt_g(s.get('remaining_g', 0))}{loc})"
+
+    def spool(self):
+        i = self.cb.current()
+        return self.spools[i] if 0 <= i < len(self.spools) else None
+
+    def load_file(self):
+        p = filedialog.askopenfilename(parent=self, title="Slicer-Datei wählen",
+                                       initialdir=self.settings.get("watch_folder") or None,
+                                       filetypes=[("Slicer-Dateien", "*.gcode *.gco *.g *.3mf"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        try:
+            info = parse_slicer_file(p)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Datei konnte nicht gelesen werden:\n{e}", parent=self)
+            return
+        info["path"] = p
+        self.apply(info, suggest=True)
+
+    def apply(self, info, suggest=True):
+        self.file_info = info
+        self.e_name.var.set(info.get("name", ""))
+        self.e_g.var.set(f"{info['grams']:.1f}".replace(".", ","))
+        if info.get("hours"):
+            self.e_h.var.set(f"{info['hours']:.2f}".replace(".", ","))
+        if suggest and self.spools:
+            s = suggest_spool(self.spools, info, self.spool())
+            if s in self.spools:
+                self.cb.current(self.spools.index(s))
+        parts = [info.get("slicer") or "Slicer-Datei"]
+        if info.get("material"):
+            parts.append(info["material"])
+        self.src.config(text="  ✓ " + " · ".join(parts))
+        if info.get("color"):
+            self.src.config(text=self.src.cget("text") + f" · {info['color']}")
+        self.update_info()
+
+    def calc(self):
+        g = num(self.e_g.var.get(), 0) or 0
+        h = num(self.e_h.var.get(), 0) or 0
+        s = self.spool()
+        mat = g * price_per_g(s) if s else 0
+        power = h * self.settings["printer_watts"] / 1000 * self.settings["power_price_kwh"]
+        return g, h, mat, power
+
+    def update_info(self, *_):
+        s = self.spool()
+        if not s:
+            self.info.config(text="Keine Spule vorhanden – bitte zuerst eine anlegen.")
+            return
+        g, h, mat, power = self.calc()
+        rest = s["remaining_g"] - g
+        lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} = {fmt_eur(mat + power)}",
+                 f"Danach Rest auf der Spule: {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
+        fm = (self.file_info.get("material") or "").upper().split()
+        if fm and not s.get("material", "").upper().startswith(fm[0]):
+            lines.append(f"⚠ Slicer sagt {self.file_info['material']}, Spule ist {s.get('material')}.")
+        self.info.config(text="\n".join(lines))
+
+    def ok(self):
+        s = self.spool()
+        g, h, mat, power = self.calc()
+        if not s:
+            return
+        if g <= 0:
+            messagebox.showwarning(APP_NAME, "Bitte den Verbrauch in Gramm eingeben.", parent=self)
+            return
+        self.result = {"spool": s, "name": self.e_name.var.get().strip() or "Druck", "grams": g, "hours": h,
+                       "cost_material": round(mat, 4), "cost_power": round(power, 4),
+                       "file": self.file_info.get("path", "")}
+        self.destroy()
+
+
+class WeighDialog(Dialog):
+    def __init__(self, parent, spool):
+        super().__init__(parent, "Nachwiegen")
+        self.spool = spool
+        ttk.Label(self.body, text=spool_label(spool), style="H2.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.row = 1
+        self.e_scale = self.field("Waage zeigt (g, mit Spule)", "")
+        self.e_empty = self.field("Leerspule wiegt (g)", f"{spool.get('empty_g', 150):g}")
+        self.info = ttk.Label(self.body, text="", style="Muted.TLabel")
+        self.info.grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.row += 1
+        for e in (self.e_scale, self.e_empty):
+            e.var.trace_add("write", self.update_info)
+        self.buttons("Übernehmen")
+        self.e_scale.focus_set()
+
+    def update_info(self, *_):
+        sc, em = num(self.e_scale.var.get()), num(self.e_empty.var.get(), 0)
+        if sc is not None:
+            self.info.config(text=f"Neue Restmenge: {fmt_g(max(sc - em, 0))}  (bisher {fmt_g(self.spool['remaining_g'])})")
+
+    def ok(self):
+        sc, em = num(self.e_scale.var.get()), num(self.e_empty.var.get(), 0)
+        if sc is None:
+            messagebox.showwarning(APP_NAME, "Bitte das Gewicht von der Waage eingeben.", parent=self)
+            return
+        self.result = {"remaining_g": max(sc - em, 0), "empty_g": em}
+        self.destroy()
+
+
+# ----------------------------------------------------------------- Hauptfenster
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"{APP_NAME} {APP_VERSION}")
+        self.geometry("1200x720")
+        self.minsize(900, 560)
+        self.store = Store(DATA_FILE)
+        self.swatches = {}
+        self.set_icon()
+        self.apply_theme(initial=True)
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        self.build_stock()
+        self.build_history()
+        self.build_stats()
+        self.build_calc()
+        self.build_settings()
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.draw_stats())
+
+        self.status = ttk.Label(self, text=f"Daten: {DATA_FILE}", style="Status.TLabel", anchor="w")
+        self.status.pack(fill="x", padx=10, pady=6)
+
+        self.refresh()
+        st = self.store.settings
+        if st.get("ha_auto_sync"):
+            self.after(800, self.sync_ha)
+        if st.get("start_warning"):
+            self.after(600, self.start_warning)
+        self.watch_seen, self.watch_sizes, self.watch_queue = None, {}, []
+        self.after(1500, self.watch_tick)
+
+    # ---------- Optik
+    def set_icon(self):
+        try:
+            self._icon = tk.PhotoImage(data=ICON_PNG_B64)
+            self.iconphoto(True, self._icon)
+        except tk.TclError:
+            pass
+        ico = os.path.join(app_dir(), "filament.ico")
+        if sys.platform == "win32" and os.path.exists(ico):
+            try:
+                self.iconbitmap(default=ico)
+            except tk.TclError:
+                pass
+
+    def apply_theme(self, initial=False):
+        theme = self.store.settings.get("theme", "Hell")
+        p = self.pal = PALETTES.get(theme, PALETTES["Hell"])
+        st = ttk.Style(self)
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.configure(bg=p["bg"])
+        base = ("Segoe UI", 10)
+        st.configure(".", background=p["bg"], foreground=p["ink"], font=base, bordercolor=p["border"],
+                     lightcolor=p["border"], darkcolor=p["border"], troughcolor=p["bg"],
+                     fieldbackground=p["field"], insertcolor=p["ink"], selectbackground=p["acc"],
+                     selectforeground="#ffffff")
+        st.configure("TFrame", background=p["bg"])
+        st.configure("Card.TFrame", background=p["card"])
+        st.configure("TLabel", background=p["bg"], foreground=p["ink"])
+        st.configure("TNotebook", background=p["bg"], borderwidth=0)
+        st.configure("TNotebook.Tab", padding=(16, 8), font=("Segoe UI", 10, "bold"), background=p["head"], foreground=p["muted"])
+        st.map("TNotebook.Tab", background=[("selected", p["card"])], foreground=[("selected", p["acc"])])
+        st.configure("TButton", padding=(12, 6), background=p["btn"], foreground=p["ink"])
+        st.map("TButton", background=[("active", p["border"])])
+        st.configure("Accent.TButton", background=p["acc"], foreground="#ffffff")
+        st.map("Accent.TButton", background=[("active", p["acc2"])])
+        st.configure("TEntry", fieldbackground=p["field"], foreground=p["ink"])
+        st.configure("TCombobox", fieldbackground=p["field"], foreground=p["ink"], background=p["btn"], arrowcolor=p["ink"])
+        st.map("TCombobox", fieldbackground=[("readonly", p["field"])], foreground=[("readonly", p["ink"])],
+               selectbackground=[("readonly", p["field"])], selectforeground=[("readonly", p["ink"])])
+        st.configure("TCheckbutton", background=p["bg"], foreground=p["ink"], indicatorbackground=p["field"])
+        st.map("TCheckbutton", background=[("active", p["bg"])])
+        st.configure("TScrollbar", background=p["btn"], arrowcolor=p["ink"])
+        st.configure("Treeview", rowheight=28, font=base, fieldbackground=p["card"], background=p["card"], foreground=p["ink"])
+        st.map("Treeview", background=[("selected", p["acc"])], foreground=[("selected", "#ffffff")])
+        st.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), padding=(6, 6), background=p["head"], foreground=p["ink"])
+        st.map("Treeview.Heading", background=[("active", p["border"])])
+        st.configure("H1.TLabel", font=("Segoe UI", 20, "bold"))
+        st.configure("H2.TLabel", font=("Segoe UI", 12, "bold"))
+        st.configure("Big.TLabel", font=("Segoe UI", 34, "bold"), foreground=p["acc"], background=p["card"])
+        st.configure("Stat.TLabel", font=("Segoe UI", 22, "bold"), background=p["card"])
+        st.configure("CardText.TLabel", background=p["card"])
+        st.configure("CardMuted.TLabel", background=p["card"], foreground=p["muted"])
+        st.configure("Muted.TLabel", foreground=p["muted"])
+        st.configure("Warn.TLabel", foreground=p["warn"])
+        st.configure("Status.TLabel", foreground=p["muted"], font=("Segoe UI", 9))
+        self.option_add("*TCombobox*Listbox.background", p["field"])
+        self.option_add("*TCombobox*Listbox.foreground", p["ink"])
+        self.option_add("*TCombobox*Listbox.selectBackground", p["acc"])
+        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        dark_titlebar(self, theme == "Dunkel")
+        if not initial:
+            for tv in (self.tv, self.htv):
+                tv.tag_configure("low", background=p["low"])
+                tv.tag_configure("empty", foreground=p["muted"])
+                tv.tag_configure("dry", foreground=p["warn"])
+            self.draw_stats()
+
+    def set_status(self, text):
+        self.status.config(text=text)
+
+    def persist(self):
+        self.store.save()
+        self.refresh()
+        if self.store.settings.get("ha_auto_sync"):
+            self.sync_ha()
+
+    def swatch(self, color):
+        if color not in self.swatches:
+            img = tk.PhotoImage(width=18, height=18)
+            img.put("#555555", to=(0, 0, 18, 18))
+            try:
+                img.put(color, to=(1, 1, 17, 17))
+            except tk.TclError:
+                img.put("#888888", to=(1, 1, 17, 17))
+            self.swatches[color] = img
+        return self.swatches[color]
+
+    def make_tree(self, parent, cols, heads, widths, right=(), tree=False):
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill="both", expand=True)
+        tv = ttk.Treeview(wrap, columns=cols, show="tree headings" if tree else "headings", selectmode="browse")
+        if tree:
+            tv.column("#0", width=44, stretch=False, anchor="center")
+        for c, h, w in zip(cols, heads, widths):
+            if tree:
+                tv.heading(c, text=h, command=lambda c=c: self.sort_by(c))
+            else:
+                tv.heading(c, text=h)
+            tv.column(c, width=w, anchor="e" if c in right else "w", stretch=c in ("notiz", "druck"))
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        tv.tag_configure("low", background=self.pal["low"])
+        tv.tag_configure("empty", foreground=self.pal["muted"])
+        tv.tag_configure("dry", foreground=self.pal["warn"])
+        return tv
+
+    # ---------- Tab: Lager
+    def build_stock(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Lager")
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        self.lbl_summary = ttk.Label(top, text="", style="H1.TLabel")
+        self.lbl_summary.pack(side="left")
+        self.search = tk.StringVar()
+        self.search.trace_add("write", lambda *_: self.refresh())
+        ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
+        ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
+        ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
+        self.lbl_sub = ttk.Label(f, text="", style="Muted.TLabel")
+        self.lbl_sub.pack(fill="x", pady=(0, 8))
+
+        btns = ttk.Frame(f)
+        btns.pack(fill="x", pady=(0, 8))
+        ttk.Button(btns, text="+ Neue Spule", style="Accent.TButton", command=self.add_spool).pack(side="left")
+        ttk.Button(btns, text="Verbrauch buchen", command=self.use_spool).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="Aus Slicer-Datei …", command=self.use_from_file).pack(side="left", padx=6)
+        ttk.Button(btns, text="Nachwiegen", command=self.weigh_spool).pack(side="left")
+        ttk.Button(btns, text="Getrocknet", command=self.mark_dried).pack(side="left", padx=6)
+        ttk.Button(btns, text="Bearbeiten", command=self.edit_spool).pack(side="left")
+        ttk.Button(btns, text="Duplizieren", command=self.dup_spool).pack(side="left", padx=6)
+        ttk.Button(btns, text="Löschen", command=self.del_spool).pack(side="left")
+
+        cols = ("id", "farbe", "material", "hersteller", "ort", "rest", "fuellung", "trocken", "preis", "notiz")
+        heads = ("#", "Farbe", "Material", "Hersteller", "Lagerort", "Rest", "Füllstand", "Trocken seit", "€/kg", "Notiz")
+        widths = (40, 120, 85, 95, 105, 75, 190, 130, 60, 120)
+        self.tv = self.make_tree(f, cols, heads, widths, right=("id", "rest", "preis"), tree=True)
+        self.tv.bind("<Double-1>", lambda e: self.use_spool())
+        self.sort_key, self.sort_rev = "id", False
+        ttk.Label(f, text="Rot hinterlegt = fast leer · Orange Schrift = trocknen fällig · Doppelklick = Verbrauch buchen",
+                  style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
+
+    def sort_by(self, col):
+        self.sort_rev = not self.sort_rev if self.sort_key == col else False
+        self.sort_key = col
+        self.refresh()
+
+    def current(self):
+        sel = self.tv.selection()
+        return self.store.get(int(sel[0])) if sel else None
+
+    def selected(self):
+        s = self.current()
+        if not s:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst eine Spule auswählen.")
+        return s
+
+    def add_spool(self):
+        r = SpoolDialog(self).show()
+        if r:
+            r.update(id=self.store.new_id(), added=today())
+            self.store.spools.append(r)
+            self.persist()
+            self.set_status(f"Spule {spool_label(r)} angelegt.")
+
+    def edit_spool(self):
+        s = self.selected()
+        if s:
+            r = SpoolDialog(self, s).show()
+            if r:
+                s.update(r)
+                self.persist()
+
+    def dup_spool(self):
+        s = self.selected()
+        if s:
+            c = dict(s, id=self.store.new_id(), remaining_g=s["net_g"], added=today(), dried="", location="")
+            self.store.spools.append(c)
+            self.persist()
+            self.set_status(f"Neue volle Spule {spool_label(c)} angelegt.")
+
+    def del_spool(self):
+        s = self.selected()
+        if s and messagebox.askyesno(APP_NAME, f"Spule {spool_label(s)} wirklich löschen?"):
+            self.store.spools.remove(s)
+            self.persist()
+
+    def mark_dried(self):
+        s = self.selected()
+        if s:
+            s["dried"] = today()
+            self.persist()
+            self.set_status(f"{spool_label(s)} als heute getrocknet markiert.")
+
+    def book(self, r):
+        s = r.pop("spool")
+        s["remaining_g"] = max(s["remaining_g"] - r["grams"], 0)
+        r.update(spool_id=s["id"], spool=spool_label(s), material=s.get("material", ""),
+                 date=datetime.now().strftime("%Y-%m-%d %H:%M"))
+        self.store.history.insert(0, r)
+        if r.get("file"):
+            self.store.handled.append(os.path.normcase(r["file"]))
+        self.persist()
+        self.set_status(f"{fmt_g(r['grams'])} von {spool_label(s)} gebucht · Rest {fmt_g(s['remaining_g'])}.")
+        if 0 < s["remaining_g"] < self.store.settings["low_threshold_g"]:
+            messagebox.showwarning(APP_NAME, f"{spool_label(s)} ist fast leer: nur noch {fmt_g(s['remaining_g'])}.")
+
+    def use_spool(self, info=None):
+        if not self.store.spools:
+            messagebox.showinfo(APP_NAME, "Leg zuerst eine Spule an.")
+            return
+        r = UseDialog(self, self.current(), info).show()
+        if r:
+            self.book(r)
+
+    def use_from_file(self):
+        if not self.store.spools:
+            messagebox.showinfo(APP_NAME, "Leg zuerst eine Spule an.")
+            return
+        p = filedialog.askopenfilename(title="Slicer-Datei wählen", initialdir=self.store.settings.get("watch_folder") or None,
+                                       filetypes=[("Slicer-Dateien", "*.gcode *.gco *.g *.3mf"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        try:
+            info = parse_slicer_file(p)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Datei konnte nicht gelesen werden:\n{e}")
+            return
+        info["path"] = p
+        self.use_spool(info)
+
+    def weigh_spool(self):
+        s = self.selected()
+        if s:
+            r = WeighDialog(self, s).show()
+            if r:
+                s.update(r)
+                self.persist()
+                self.set_status(f"{spool_label(s)}: Rest auf {fmt_g(s['remaining_g'])} gesetzt.")
+
+    def export_csv(self):
+        p = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="filament_lager.csv", filetypes=[("CSV", "*.csv")])
+        if not p:
+            return
+        with open(p, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["ID", "Hersteller", "Material", "Farbe", "Lagerort", "Netto g", "Rest g", "Preis €", "Getrocknet", "Notiz"])
+            for s in self.store.spools:
+                w.writerow([s["id"], s.get("brand"), s.get("material"), s.get("color_name"), s.get("location", ""),
+                            s["net_g"], round(s["remaining_g"]), str(s.get("price", 0)).replace(".", ","),
+                            s.get("dried", ""), s.get("note", "")])
+        self.set_status(f"Exportiert: {p}")
+
+    # ---------- Start-Warnung
+    def start_warning(self):
+        st = self.store.settings
+        if not st.get("start_warning"):
+            return
+        low = [s for s in self.store.spools if 0 < s["remaining_g"] < st["low_threshold_g"]]
+        dry = [(s, dry_status(s, st)[0]) for s in self.store.spools if dry_status(s, st)[1]]
+        if not low and not dry:
+            return
+        lines = []
+        if low:
+            lines.append("Fast leer:")
+            lines += [f"   • {spool_label(s)} – nur noch {fmt_g(s['remaining_g'])}" for s in low[:8]]
+        if dry:
+            lines.append("\nTrocknen fällig:")
+            lines += [f"   • {spool_label(s)} – seit {d} Tagen" for s, d in dry[:8]]
+        lines.append("\n(Abschalten unter Einstellungen)")
+        messagebox.showwarning(APP_NAME, "\n".join(lines))
+
+    # ---------- Ordner-Wächter
+    def list_slicer_files(self, folder):
+        out = {}
+        try:
+            for e in os.scandir(folder):
+                if e.is_file() and e.name.lower().endswith(SLICER_EXT):
+                    out[os.path.normcase(e.path)] = (e.path, e.stat().st_size)
+        except OSError:
+            pass
+        return out
+
+    def watch_tick(self):
+        try:
+            st = self.store.settings
+            folder = st.get("watch_folder", "")
+            if st.get("watch_enabled") and folder and os.path.isdir(folder):
+                files = self.list_slicer_files(folder)
+                if self.watch_seen is None or self.watch_seen[0] != folder:
+                    self.watch_seen = (folder, set(files))           # vorhandene Dateien ignorieren
+                else:
+                    seen = self.watch_seen[1]
+                    for key, (path, size) in files.items():
+                        if key in seen or key in self.store.handled:
+                            continue
+                        if self.watch_sizes.get(key) == size and size > 0:   # fertig geschrieben
+                            seen.add(key)
+                            self.watch_queue.append(path)
+                        else:
+                            self.watch_sizes[key] = size
+                if self.watch_queue and not str(self.tk.call("grab", "current")) and self.store.spools:
+                    self.watch_prompt(self.watch_queue.pop(0))
+        finally:
+            self.after(3000, self.watch_tick)
+
+    def watch_prompt(self, path):
+        try:
+            info = parse_slicer_file(path)
+        except Exception as e:
+            self.set_status(f"Neue Datei {os.path.basename(path)} konnte nicht gelesen werden: {e}")
+            return
+        info["path"] = path
+        self.deiconify()
+        self.lift()
+        hint = f"Neuer Druck erkannt: {fmt_g(info['grams'])}" + (f", {fmt_h(info['hours'])}" if info.get("hours") else "")
+        self.set_status(hint)
+        r = UseDialog(self, None, info, title=hint + " – auf welche Spule buchen?").show()
+        if r:
+            self.book(r)
+        else:
+            self.store.handled.append(os.path.normcase(path))
+            self.store.save()
+
+    # ---------- Tab: Verlauf
+    def build_history(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Verlauf")
+        top = ttk.Frame(f)
+        top.pack(fill="x", pady=(0, 8))
+        self.lbl_hist = ttk.Label(top, text="", style="H2.TLabel")
+        self.lbl_hist.pack(side="left")
+        ttk.Button(top, text="Eintrag rückgängig machen", command=self.undo_hist).pack(side="right")
+        cols = ("datum", "druck", "spule", "gramm", "zeit", "kosten")
+        heads = ("Datum", "Druck", "Spule", "Gramm", "Zeit", "Kosten")
+        self.htv = self.make_tree(f, cols, heads, (130, 240, 260, 80, 100, 90), right=("gramm", "zeit", "kosten"))
+
+    def undo_hist(self):
+        sel = self.htv.selection()
+        if not sel:
+            messagebox.showinfo(APP_NAME, "Bitte einen Eintrag auswählen.")
+            return
+        h = self.store.history[int(sel[0])]
+        if not messagebox.askyesno(APP_NAME, f"„{h['name']}“ löschen und {fmt_g(h['grams'])} zurückbuchen?"):
+            return
+        s = self.store.get(h.get("spool_id"))
+        if s:
+            s["remaining_g"] += h["grams"]
+        self.store.history.remove(h)
+        self.persist()
+
+    # ---------- Tab: Statistik
+    def build_stats(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Statistik")
+        kp = ttk.Frame(f)
+        kp.pack(fill="x", pady=(0, 12))
+        self.kpis = {}
+        for i, k in enumerate(["Verbraucht", "Kosten", "Drucke", "Ø pro Druck"]):
+            c = ttk.Frame(kp, style="Card.TFrame", padding=(16, 12))
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
+            kp.columnconfigure(i, weight=1)
+            ttk.Label(c, text=k, style="CardMuted.TLabel").pack(anchor="w")
+            self.kpis[k] = ttk.Label(c, text="–", style="Stat.TLabel")
+            self.kpis[k].pack(anchor="w")
+        charts = ttk.Frame(f)
+        charts.pack(fill="both", expand=True)
+        charts.columnconfigure(0, weight=3)
+        charts.columnconfigure(1, weight=2)
+        charts.rowconfigure(0, weight=1)
+        self.cv_month = tk.Canvas(charts, highlightthickness=0, bd=0)
+        self.cv_month.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        self.cv_mat = tk.Canvas(charts, highlightthickness=0, bd=0)
+        self.cv_mat.grid(row=0, column=1, sticky="nsew")
+        for cv in (self.cv_month, self.cv_mat):
+            cv.bind("<Configure>", lambda e: self.draw_stats())
+
+    def stats_data(self):
+        months = []
+        y, m = date.today().year, date.today().month
+        for _ in range(12):
+            months.append(f"{y:04d}-{m:02d}")
+            m -= 1
+            if m == 0:
+                y, m = y - 1, 12
+        months.reverse()
+        per_month = {k: 0.0 for k in months}
+        per_mat = {}
+        for h in self.store.history:
+            k = h.get("date", "")[:7]
+            if k in per_month:
+                per_month[k] += h["grams"]
+            mat = h.get("material") or (self.store.get(h.get("spool_id")) or {}).get("material") or "?"
+            per_mat[mat] = per_mat.get(mat, 0) + h["grams"]
+        return months, per_month, per_mat
+
+    def draw_stats(self):
+        if not hasattr(self, "cv_month"):
+            return
+        p = self.pal
+        months, per_month, per_mat = self.stats_data()
+        names = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+
+        cv = self.cv_month
+        cv.configure(bg=p["card"])
+        cv.delete("all")
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W > 50 and H > 80:
+            cv.create_text(16, 16, text="Verbrauch pro Monat (g)", anchor="nw", fill=p["ink"], font=("Segoe UI", 11, "bold"))
+            top, bottom, left, right = 56, H - 34, 16, W - 16
+            vals = [per_month[k] for k in months]
+            mx = max(vals) or 1
+            slot = (right - left) / len(vals)
+            cv.create_line(left, bottom, right, bottom, fill=p["border"])
+            for i, (k, v) in enumerate(zip(months, vals)):
+                x0 = left + i * slot + slot * 0.18
+                x1 = left + (i + 1) * slot - slot * 0.18
+                y0 = bottom - (bottom - top - 18) * v / mx
+                if v > 0:
+                    cv.create_rectangle(x0, y0, x1, bottom, fill=p["acc"], outline="")
+                    if slot > 34:
+                        cv.create_text((x0 + x1) / 2, y0 - 4, text=f"{v:.0f}", anchor="s", fill=p["ink"], font=("Segoe UI", 8))
+                lbl = names[int(k[5:]) - 1]
+                if slot > 26 or i % 2 == 0:
+                    cv.create_text((x0 + x1) / 2, bottom + 6, text=lbl, anchor="n", fill=p["muted"], font=("Segoe UI", 9))
+            if not any(vals):
+                cv.create_text(W / 2, H / 2, text="Noch keine Drucke gebucht", fill=p["muted"], font=("Segoe UI", 11))
+
+        cv = self.cv_mat
+        cv.configure(bg=p["card"])
+        cv.delete("all")
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W > 50 and H > 80:
+            cv.create_text(16, 16, text="Nach Material", anchor="nw", fill=p["ink"], font=("Segoe UI", 11, "bold"))
+            items = sorted(per_mat.items(), key=lambda x: -x[1])[:8]
+            mx = max([v for _, v in items], default=1) or 1
+            y = 56
+            for mat, v in items:
+                cv.create_text(16, y, text=mat, anchor="nw", fill=p["ink"], font=("Segoe UI", 10))
+                cv.create_text(W - 16, y, text=fmt_g(v), anchor="ne", fill=p["muted"], font=("Segoe UI", 10))
+                w = (W - 32) * v / mx
+                cv.create_rectangle(16, y + 22, 16 + max(w, 3), y + 32, fill=p["acc"], outline="")
+                y += 46
+            if not items:
+                cv.create_text(W / 2, H / 2, text="–", fill=p["muted"], font=("Segoe UI", 11))
+
+        tg = sum(h["grams"] for h in self.store.history)
+        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in self.store.history)
+        n = len(self.store.history)
+        self.kpis["Verbraucht"].config(text=f"{tg / 1000:.2f} kg".replace(".", ","))
+        self.kpis["Kosten"].config(text=fmt_eur(tc))
+        self.kpis["Drucke"].config(text=str(n))
+        self.kpis["Ø pro Druck"].config(text=f"{fmt_g(tg / n)} · {fmt_eur(tc / n)}" if n else "–")
+
+    # ---------- Tab: Kostenrechner
+    def build_calc(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Kostenrechner")
+        f.columnconfigure(1, weight=1)
+        form = ttk.Frame(f)
+        form.grid(row=0, column=0, sticky="nw", padx=(0, 24))
+        ttk.Label(form, text="Was kostet ein Druck?", style="H2.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        self.c_vars = {}
+
+        def row(r, label, key, val):
+            ttk.Label(form, text=label).grid(row=r, column=0, sticky="w", pady=5, padx=(0, 12))
+            v = tk.StringVar(value=val)
+            v.trace_add("write", lambda *_: self.calc())
+            ttk.Entry(form, textvariable=v, width=14).grid(row=r, column=1, sticky="w")
+            self.c_vars[key] = v
+
+        ttk.Label(form, text="Spule").grid(row=1, column=0, sticky="w", pady=5)
+        self.c_spool = ttk.Combobox(form, state="readonly", width=34)
+        self.c_spool.grid(row=1, column=1, sticky="w")
+        self.c_spool.bind("<<ComboboxSelected>>", self.calc_pick)
+        st = self.store.settings
+        row(2, "Filamentpreis (€/kg)", "eur_kg", "20")
+        row(3, "Gewicht (g)", "g", "50")
+        row(4, "Druckzeit (h)", "h", "3")
+        row(5, "Drucker-Leistung (W)", "w", f"{st['printer_watts']:g}")
+        row(6, "Strompreis (€/kWh)", "kwh", f"{st['power_price_kwh']:g}".replace(".", ","))
+        row(7, "Aufschlag Fehldrucke (%)", "fail", f"{st['failure_markup_pct']:g}")
+        row(8, "Stückzahl", "qty", "1")
+        ttk.Button(form, text="Werte aus Slicer-Datei …", command=self.calc_from_file).grid(row=9, column=1, sticky="w", pady=(10, 0))
+
+        card = ttk.Frame(f, style="Card.TFrame", padding=24)
+        card.grid(row=0, column=1, sticky="nsew")
+        ttk.Label(card, text="Kosten gesamt", style="CardText.TLabel").pack(anchor="w")
+        self.c_total = ttk.Label(card, text="", style="Big.TLabel")
+        self.c_total.pack(anchor="w", pady=(0, 12))
+        grid = ttk.Frame(card, style="Card.TFrame")
+        grid.pack(anchor="w")
+        self.c_rows = {}
+        for i, k in enumerate(["Material", "Strom", "Aufschlag", "Pro Stück", "Filament gesamt"]):
+            ttk.Label(grid, text=k, style="CardText.TLabel").grid(row=i, column=0, sticky="w", padx=(0, 24), pady=2)
+            lbl = ttk.Label(grid, text="", style="CardText.TLabel")
+            lbl.grid(row=i, column=1, sticky="e", pady=2)
+            self.c_rows[k] = lbl
+        self.calc()
+
+    def calc_pick(self, *_):
+        i = self.c_spool.current()
+        if 0 <= i < len(self._calc_spools):
+            self.c_vars["eur_kg"].set(f"{price_per_g(self._calc_spools[i]) * 1000:.2f}".replace(".", ","))
+
+    def calc_from_file(self):
+        p = filedialog.askopenfilename(title="Slicer-Datei wählen", initialdir=self.store.settings.get("watch_folder") or None,
+                                       filetypes=[("Slicer-Dateien", "*.gcode *.gco *.g *.3mf"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        try:
+            info = parse_slicer_file(p)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Datei konnte nicht gelesen werden:\n{e}")
+            return
+        self.c_vars["g"].set(f"{info['grams']:.1f}".replace(".", ","))
+        if info.get("hours"):
+            self.c_vars["h"].set(f"{info['hours']:.2f}".replace(".", ","))
+        s = suggest_spool(self._calc_spools, info)
+        if s in self._calc_spools:
+            self.c_spool.current(self._calc_spools.index(s))
+            self.calc_pick()
+
+    def calc(self):
+        if not hasattr(self, "c_rows"):
+            return
+        v = {k: num(x.get(), 0) or 0 for k, x in self.c_vars.items()}
+        qty = max(v["qty"], 1)
+        mat = v["g"] * v["eur_kg"] / 1000
+        power = v["h"] * v["w"] / 1000 * v["kwh"]
+        extra = (mat + power) * v["fail"] / 100
+        each = mat + power + extra
+        self.c_total.config(text=fmt_eur(each * qty))
+        kwh = f"{v['h'] * v['w'] / 1000:.2f}".replace(".", ",")
+        for k, t in [("Material", fmt_eur(mat)), ("Strom", f"{fmt_eur(power)}  ({kwh} kWh)"),
+                     ("Aufschlag", fmt_eur(extra)), ("Pro Stück", fmt_eur(each)), ("Filament gesamt", fmt_g(v["g"] * qty))]:
+            self.c_rows[k].config(text=t)
+
+    # ---------- Tab: Einstellungen
+    def build_settings(self):
+        outer = ttk.Frame(self.nb, padding=16)
+        self.nb.add(outer, text="Einstellungen")
+        s = self.store.settings
+        self.s_vars = {}
+        f = ttk.Frame(outer)
+        f.pack(anchor="nw")
+        r = [0]
+
+        def head(text):
+            ttk.Label(f, text=text, style="H2.TLabel").grid(row=r[0], column=0, sticky="w", pady=(14 if r[0] else 0, 6))
+            r[0] += 1
+
+        def entry(label, key, width=10):
+            ttk.Label(f, text=label).grid(row=r[0], column=0, sticky="w", pady=4, padx=(0, 16))
+            val = s[key]
+            v = tk.StringVar(value=f"{val:g}".replace(".", ",") if isinstance(val, (int, float)) and not isinstance(val, bool) else str(val))
+            e = ttk.Entry(f, textvariable=v, width=width, show="•" if key == "ha_token" else "")
+            e.grid(row=r[0], column=1, sticky="w")
+            self.s_vars[key] = v
+            r[0] += 1
+            return e
+
+        def check(label, key):
+            v = tk.BooleanVar(value=bool(s.get(key)))
+            ttk.Checkbutton(f, text=label, variable=v).grid(row=r[0], column=1, sticky="w", pady=4)
+            self.s_vars[key] = v
+            r[0] += 1
+
+        def note(text):
+            ttk.Label(f, text=text, style="Muted.TLabel", justify="left").grid(row=r[0], column=1, sticky="w")
+            r[0] += 1
+
+        head("Aussehen & Warnungen")
+        ttk.Label(f, text="Design").grid(row=r[0], column=0, sticky="w", pady=4)
+        self.s_theme = ttk.Combobox(f, values=list(PALETTES), state="readonly", width=10)
+        self.s_theme.set(s.get("theme", "Hell"))
+        self.s_theme.grid(row=r[0], column=1, sticky="w")
+        r[0] += 1
+        entry("Warnung unter (g)", "low_threshold_g")
+        check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
+        entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
+        entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
+
+        head("Kosten")
+        entry("Strompreis (€/kWh)", "power_price_kwh")
+        entry("Drucker-Leistung (W)", "printer_watts")
+        entry("Aufschlag Fehldrucke (%)", "failure_markup_pct")
+
+        head("Slicer-Ordner überwachen")
+        ttk.Label(f, text="Ordner").grid(row=r[0], column=0, sticky="w", pady=4)
+        wf = ttk.Frame(f)
+        wf.grid(row=r[0], column=1, sticky="w")
+        self.s_vars["watch_folder"] = tk.StringVar(value=s.get("watch_folder", ""))
+        ttk.Entry(wf, textvariable=self.s_vars["watch_folder"], width=44).pack(side="left")
+        ttk.Button(wf, text="Wählen …", command=self.pick_folder).pack(side="left", padx=6)
+        r[0] += 1
+        check("Neue .gcode / .3mf-Dateien automatisch zum Buchen anbieten", "watch_enabled")
+        note("Am besten den Ordner nehmen, in den dein Slicer exportiert (z. B. Dokumente\\3D-Druck).\n"
+             "Dateien, die schon drin liegen, werden ignoriert – nur neue lösen eine Abfrage aus.")
+
+        head("Home Assistant")
+        entry("Adresse", "ha_url", 44)
+        entry("Long-Lived Access Token", "ha_token", 44)
+        check("Nach jeder Änderung und beim Start automatisch senden", "ha_auto_sync")
+        note("Token: Home Assistant → Profil (unten links) → Sicherheit → Langlebige Zugangs-Token.\n"
+             "Sensoren: sensor.filament_gesamt und sensor.filament_spule_<Nr> (Wert in Gramm).")
+
+        bf = ttk.Frame(f)
+        bf.grid(row=r[0], column=1, sticky="w", pady=(16, 0))
+        ttk.Button(bf, text="Speichern", style="Accent.TButton", command=self.save_settings).pack(side="left")
+        ttk.Button(bf, text="Jetzt an Home Assistant senden", command=lambda: (self.save_settings(), self.sync_ha())).pack(side="left", padx=8)
+
+    def pick_folder(self):
+        d = filedialog.askdirectory(title="Slicer-Ausgabeordner wählen")
+        if d:
+            self.s_vars["watch_folder"].set(d)
+
+    def save_settings(self):
+        s = self.store.settings
+        for k, v in self.s_vars.items():
+            if isinstance(v, tk.BooleanVar):
+                s[k] = v.get()
+            elif k in ("ha_url", "ha_token", "watch_folder"):
+                s[k] = v.get().strip()
+            else:
+                n = num(v.get())
+                if n is not None:
+                    s[k] = n
+        theme_changed = self.s_theme.get() != s.get("theme")
+        s["theme"] = self.s_theme.get()
+        self.store.save()
+        if theme_changed:
+            self.apply_theme()
+        self.refresh()
+        self.set_status("Einstellungen gespeichert." + (" Ordner-Wächter aktiv." if s["watch_enabled"] and s["watch_folder"] else ""))
+
+    def sync_ha(self):
+        self.set_status("Sende an Home Assistant …")
+        ha_push(self.store.settings, list(self.store.spools),
+                lambda ok, msg: self.after(0, self.set_status, ("✓ " if ok else "✗ ") + msg))
+
+    # ---------- Anzeige aktualisieren
+    def refresh(self):
+        st = self.store
+        low = st.settings["low_threshold_g"]
+        q = self.search.get().lower().strip()
+        keyf = {
+            "id": lambda s: s["id"], "farbe": lambda s: s.get("color_name", "").lower(),
+            "material": lambda s: s.get("material", ""), "hersteller": lambda s: s.get("brand", "").lower(),
+            "ort": lambda s: s.get("location", "").lower(), "rest": lambda s: s["remaining_g"],
+            "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: dry_status(s, st.settings)[0],
+            "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(),
+        }[self.sort_key]
+        rows = sorted(st.spools, key=keyf, reverse=self.sort_rev)
+
+        sel = self.tv.selection()
+        self.tv.delete(*self.tv.get_children())
+        for s in rows:
+            hay = f"{spool_label(s)} {s.get('note', '')} {s.get('location', '')}".lower()
+            if q and q not in hay:
+                continue
+            days, overdue = dry_status(s, st.settings)
+            tags = ["empty"] if s["remaining_g"] <= 0 else ["low"] if s["remaining_g"] < low else []
+            if overdue:
+                tags.append("dry")
+            dry_txt = ("⚠ " if overdue else "") + (f"{days} Tg." + ("" if s.get("dried") else " (offen)"))
+            self.tv.insert("", "end", iid=str(s["id"]), tags=tags, image=self.swatch(s.get("color", "#888888")), values=(
+                s["id"], s.get("color_name") or s.get("color", ""), s.get("material", ""), s.get("brand", ""),
+                s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
+                dry_txt, f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
+        if sel and self.tv.exists(sel[0]):
+            self.tv.selection_set(sel[0])
+
+        total = sum(s["remaining_g"] for s in st.spools)
+        value = sum(s["remaining_g"] * price_per_g(s) for s in st.spools)
+        n_low = sum(1 for s in st.spools if 0 < s["remaining_g"] < low)
+        n_dry = sum(1 for s in st.spools if dry_status(s, st.settings)[1])
+        self.lbl_summary.config(text=f"{fmt_g(total)} Filament auf Lager" if st.spools else "Noch keine Spulen")
+        sub = f"{len(st.spools)} Spulen · Restwert {fmt_eur(value)}"
+        if n_low:
+            sub += f" · {n_low} fast leer"
+        if n_dry:
+            sub += f" · {n_dry}× trocknen fällig"
+        if st.settings.get("watch_enabled") and st.settings.get("watch_folder"):
+            sub += " · Ordner-Wächter an"
+        self.lbl_sub.config(text=sub if st.spools else "Leg mit „+ Neue Spule“ deine erste Spule an.")
+
+        self.htv.delete(*self.htv.get_children())
+        for i, h in enumerate(st.history):
+            cost = h.get("cost_material", 0) + h.get("cost_power", 0)
+            self.htv.insert("", "end", iid=str(i), values=(
+                h.get("date", ""), h.get("name", ""), h.get("spool", ""), fmt_g(h["grams"]),
+                fmt_h(h["hours"]) if h.get("hours") else "", fmt_eur(cost)))
+        tg = sum(h["grams"] for h in st.history)
+        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in st.history)
+        self.lbl_hist.config(text=f"{len(st.history)} Drucke · {fmt_g(tg)} verbraucht · {fmt_eur(tc)}")
+
+        self._calc_spools = list(st.spools)
+        self.c_spool["values"] = [spool_label(s) for s in self._calc_spools]
+        self.draw_stats()
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FilamentManager.App")
+        except Exception:
+            pass
+    App().mainloop()
