@@ -1,5 +1,7 @@
 # Filament-Manager
 
+<img src="assets/logo.png" width="160" alt="druck.ente">
+
 Windows-Programm für 3D-Druck-Filament: Spulen-Lager, Verbrauch direkt aus Slicer-Dateien, Trocknungs-Erinnerung, Kostenrechner, Statistik und Sync nach Home Assistant.
 
 ## Download
@@ -22,7 +24,7 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 - **Warnung beim Start** bei fast leeren Spulen oder fälligem Trocknen
 - **Verlauf** mit Rückgängig, **Statistik** pro Monat und Material
 - **Kostenrechner** mit Strom, Aufschlag für Fehldrucke und Stückzahl
-- **Hell / Dunkel**
+- **Hell / Dunkel** mit druck.ente-Logo im Kopf und als Wasserzeichen in der Spulenliste
 - **Home Assistant**: `sensor.filament_gesamt` und `sensor.filament_spule_<Nr>` (Gramm)
 
 ## Jeden Druck automatisch erfassen (auch per WLAN)

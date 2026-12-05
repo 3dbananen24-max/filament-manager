@@ -27,7 +27,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 MATERIALS = ["PLA", "PLA+", "PLA Silk", "PLA Matte", "PETG", "ABS", "ASA", "TPU", "PC", "Nylon", "Sonstiges"]
 SENSITIVE = ("PETG", "TPU", "NYLON", "PA", "PC", "ASA")          # ziehen schnell Feuchtigkeit
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20, "NYLON": 1.14, "PA": 1.14}
@@ -67,6 +67,19 @@ def app_dir():
 
 
 DATA_FILE = os.path.join(app_dir(), "filament_data.json")
+
+
+def asset(name):
+    """Bilder liegen im Ordner 'assets' (in der EXE eingebettet)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", name)
+
+
+def load_image(name):
+    try:
+        return tk.PhotoImage(file=asset(name))
+    except Exception:
+        return None
 INBOX = os.path.join(app_dir(), "Slicer-Eingang")          # hierhin legt der Slicer jeden Druck (Post-Processing)
 INBOX_DONE = os.path.join(INBOX, "erledigt")
 
@@ -801,6 +814,7 @@ class App(tk.Tk):
             self.draw_stats()
             if hasattr(self, "settings_canvas"):
                 self.settings_canvas.configure(bg=p["bg"])
+            self.place_watermark()
 
     def set_status(self, text):
         self.status.config(text=text)
@@ -850,15 +864,21 @@ class App(tk.Tk):
         self.nb.add(f, text="Lager")
         top = ttk.Frame(f)
         top.pack(fill="x")
-        self.lbl_summary = ttk.Label(top, text="", style="H1.TLabel")
-        self.lbl_summary.pack(side="left")
+        self.img_logo = load_image("logo_klein.png")
+        if self.img_logo:
+            ttk.Label(top, image=self.img_logo).pack(side="left", padx=(0, 12))
+        head_txt = ttk.Frame(top)
+        head_txt.pack(side="left")
+        self.lbl_summary = ttk.Label(head_txt, text="", style="H1.TLabel")
+        self.lbl_summary.pack(anchor="w")
         self.search = tk.StringVar()
         self.search.trace_add("write", lambda *_: self.refresh())
         ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
         ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
         ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
-        self.lbl_sub = ttk.Label(f, text="", style="Muted.TLabel")
-        self.lbl_sub.pack(fill="x", pady=(0, 8))
+        self.lbl_sub = ttk.Label(head_txt, text="", style="Muted.TLabel")
+        self.lbl_sub.pack(anchor="w")
+        ttk.Frame(f, height=10).pack(fill="x")
 
         btns = ttk.Frame(f)
         btns.pack(fill="x", pady=(0, 8))
@@ -877,10 +897,36 @@ class App(tk.Tk):
         widths = (40, 120, 85, 95, 105, 75, 190, 130, 60, 120)
         self.tv = self.make_tree(f, cols, heads, widths, right=("id", "rest", "preis"), tree=True)
         self.tv.configure(selectmode="extended")
+        self.wm_imgs = {"Hell": load_image("wasserzeichen_hell.png"), "Dunkel": load_image("wasserzeichen_dunkel.png")}
+        self.wm = tk.Label(self.tv.master, bd=0, highlightthickness=0, cursor="arrow")
+        self.wm.bind("<Button-1>", lambda e: self.tv.selection_set(()))
+        self.tv.bind("<Configure>", lambda e: self.after_idle(self.place_watermark), add="+")
         self.tv.bind("<Double-1>", lambda e: self.use_spool())
         self.sort_key, self.sort_rev = "id", False
         ttk.Label(f, text="Rot hinterlegt = fast leer · Orange Schrift = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = Verbrauch buchen · Strg+Klick = mehrere wählen",
                   style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
+
+    def place_watermark(self):
+        """Logo blass im freien Bereich der Spulenliste – verschwindet, wenn die Liste voll ist."""
+        if not hasattr(self, "wm"):
+            return
+        img = self.wm_imgs.get(self.store.settings.get("theme", "Hell"))
+        if not img:
+            self.wm.place_forget()
+            return
+        self.wm.configure(image=img, bg=self.pal["card"])
+        rows = len(self.tv.get_children())
+        free = self.tv.winfo_height() - 34 - rows * 28
+        if free < img.height() + 24:                       # wenig Platz → halbe Größe
+            key = (self.store.settings.get("theme", "Hell"), "klein")
+            if key not in self.wm_imgs:
+                self.wm_imgs[key] = img.subsample(2)
+            img = self.wm_imgs[key]
+            self.wm.configure(image=img)
+        if free > img.height() + 24 and self.tv.winfo_width() > img.width() + 40:
+            self.wm.place(in_=self.tv, relx=0.5, rely=1.0, y=-(free - img.height()) // 2, anchor="s")
+        else:
+            self.wm.place_forget()
 
     def sort_by(self, col):
         self.sort_rev = not self.sort_rev if self.sort_key == col else False
@@ -1506,6 +1552,7 @@ class App(tk.Tk):
                 s["id"], s.get("color_name") or s.get("color", ""), s.get("material", ""), s.get("brand", ""),
                 s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
                 dry_txt, f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
+        self.after_idle(self.place_watermark)
         keep = [i for i in sel if self.tv.exists(i)]
         if keep:
             self.tv.selection_set(keep)

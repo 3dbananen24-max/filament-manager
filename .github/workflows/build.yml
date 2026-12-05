@@ -22,7 +22,7 @@ jobs:
         run: python -m pip install --upgrade pip pyinstaller
 
       - name: EXE bauen
-        run: python -m PyInstaller --onefile --windowed --icon filament.ico --name Filament-Manager filament_manager.py
+        run: python -m PyInstaller --onefile --windowed --icon filament.ico --add-data "assets;assets" --name Filament-Manager filament_manager.py
 
       - name: Version auslesen
         id: ver
