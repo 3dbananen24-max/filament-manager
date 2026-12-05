@@ -260,7 +260,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
   try {
     takeTokens(await api("POST", "/auth/v1/token?grant_type=password", { email: cfg.email, password: $("#lPw").value }, false));
     $("#lPw").value = "";
-    startApp(); sync().then(() => openFromHash());
+    startApp(); sync().then(() => { openFromHash(); openImport(); });
   } catch (err) { auth = null; LS.del("auth"); $("#lErr").textContent = err.message; }
 });
 function logout() {
@@ -619,6 +619,36 @@ function go(view) {
   $("#fab").style.display = view === "lager" ? "" : "none";
   window.scrollTo(0, 0);
 }
+let pendingImport = null;         // aus Eintrage-Link (#import=…)
+function importSheet(list) {
+  openSheet(`<h3>${list.length} Spulen eintragen?</h3><div class="m">Aus deinem Eintrage-Link – kurz prüfen und bestätigen.</div>
+    ${list.map((x) => `<div class="row"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(x.color)}"></span><div>${esc([x.brand, x.material, x.color_name].join(" "))}<br><small class="m">${fmtG(x.net_g)} · ${fmtEur(x.price || 0)}${x.temp_nozzle ? ` · ${x.temp_nozzle}/${x.temp_bed} °C` : ""}${x.sealed ? " · eingeschweißt" : ""}</small></div></div>`).join("")}
+    <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">Alle eintragen</button></div>`);
+  $("#sheet").onclick = (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
+    if (a === "x") return closeSheet();
+    for (const x of list) {
+      const sp = Object.assign({ diameter: 1.75, location: "", note: "", dried: "", opened: "", added: today(), empty_g: 150 }, x,
+        { id: nextId(), uid: newUid() });
+      if (!sp.fach) sp.fach = suggestFach(sp.material, null) || "";
+      setRest(sp, sp.net_g); doc.spools.push(sp); remember(sp);
+    }
+    closeSheet(); commit(); go("lager"); toast(`${list.length} Spulen eingetragen`);
+  };
+}
+function openImport() {
+  const m = location.hash.match(/import=([A-Za-z0-9_-]+)/);
+  if (m) {
+    try {
+      const raw = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
+      pendingImport = raw.map((r) => ({ brand: r[0], material: r[1], color_name: r[2], color: r[3], net_g: r[4], price: r[5],
+        temp_nozzle: r[6], temp_bed: r[7], sealed: !!r[8], note: r[9] || "" }));
+    } catch { toast("Eintrage-Link ist beschädigt"); }
+    history.replaceState(null, "", location.pathname);
+  }
+  if (pendingImport && auth && auth.refresh) { const l = pendingImport; pendingImport = null; importSheet(l); }
+}
+
 let pendingSpool = null;          // aus QR-Code (#s=…), wird geöffnet, sobald die Daten da sind
 function openFromHash() {
   const m = location.hash.match(/s=([0-9a-f]+)/);
@@ -661,7 +691,7 @@ $("#shopCopy").addEventListener("click", () => {
   (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Kopiert"), () => toast(txt));
 });
 $("#scanBtn").addEventListener("click", scanSheet);
-window.addEventListener("hashchange", openFromHash);
+window.addEventListener("hashchange", () => { openFromHash(); openImport(); });
 $("#fab").addEventListener("click", () => editSheet(null));
 $("#sync").addEventListener("click", () => sync());
 $("#bSync").addEventListener("click", () => sync());
@@ -687,7 +717,8 @@ function startApp() {
     history.replaceState(null, "", location.pathname);
   }
   if (!Object.keys(snap).length && doc.spools.length + doc.history.length) takeSnap();
-  if (auth && auth.refresh) { startApp(); openFromHash(); sync().then(() => openFromHash()); } else showLogin();
+  openImport();
+  if (auth && auth.refresh) { startApp(); openFromHash(); sync().then(() => { openFromHash(); openImport(); }); } else showLogin();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
 }
