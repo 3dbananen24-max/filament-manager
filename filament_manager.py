@@ -27,8 +27,18 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.3"
-MATERIALS = ["PLA", "PLA+", "PLA Silk", "PLA Matte", "PETG", "ABS", "ASA", "TPU", "PC", "Nylon", "Sonstiges"]
+APP_VERSION = "2.5"
+MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
+             "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
+             "Sonstiges"]
+BRANDS = sorted({
+    "3DJake", "3D-Fuel", "Amazon Basics", "Amolen", "Anycubic", "Atomic Filament", "Azurefilm", "Bambu Lab",
+    "BASF Forward AM", "ColorFabb", "Creality", "Das Filament", "Devil Design", "Duramic", "Elegoo", "Eryone",
+    "eSun", "Extrudr", "Fiberlogy", "Filamentive", "Fillamentum", "Flashforge", "Formfutura", "Geeetech", "Giantarm",
+    "Hatchbox", "iSANMATE", "Inland", "Jayo", "Kexcelled", "Kingroon", "MatterHackers", "Overture", "Paramount 3D",
+    "Polymaker", "Prusament", "Protopasta", "Qidi", "R3D", "Raise3D", "Recreus", "Snapmaker", "Sovol", "Spectrum",
+    "Sunlu", "Tinmorry", "TreeD", "Ultimaker", "Voxelab", "Ziro", "Sonstige",
+}, key=str.lower)
 SENSITIVE = ("PETG", "TPU", "NYLON", "PA", "PC", "ASA")          # ziehen schnell Feuchtigkeit
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20, "NYLON": 1.14, "PA": 1.14}
 SLICER_EXT = (".gcode", ".gco", ".g", ".3mf")
@@ -47,6 +57,7 @@ DEFAULT_SETTINGS = {
     "ha_url": "http://homeassistant.local:8123",
     "ha_token": "",
     "ha_auto_sync": False,
+    "custom_brands": [],
 }
 
 PALETTES = {
@@ -448,6 +459,54 @@ def dark_titlebar(win, dark):
         pass
 
 
+# ----------------------------------------------------------------- Eingabe Stunden + Minuten
+class DurationEntry(ttk.Frame):
+    """Druckdauer als zwei Felder: [ 1 ] h  [ 20 ] min"""
+
+    def __init__(self, parent, hours=0.0, on_change=None):
+        super().__init__(parent)
+        self.vh, self.vm = tk.StringVar(), tk.StringVar()
+        self.set_hours(hours)
+        ttk.Spinbox(self, from_=0, to=999, textvariable=self.vh, width=5).pack(side="left")
+        ttk.Label(self, text=" h   ").pack(side="left")
+        ttk.Spinbox(self, from_=0, to=59, textvariable=self.vm, width=5, wrap=True).pack(side="left")
+        ttk.Label(self, text=" min").pack(side="left")
+        if on_change:
+            for v in (self.vh, self.vm):
+                v.trace_add("write", lambda *_: on_change())
+
+    def hours(self):
+        return (num(self.vh.get(), 0) or 0) + (num(self.vm.get(), 0) or 0) / 60
+
+    def set_hours(self, h):
+        m = round((h or 0) * 60)
+        self.vh.set(str(m // 60) if m else "")
+        self.vm.set(str(m % 60) if m else "")
+
+
+class SearchCombo(ttk.Combobox):
+    """Auswahlliste, in die man auch tippen kann – die Liste filtert sich beim Tippen."""
+
+    def __init__(self, parent, values, **kw):
+        super().__init__(parent, values=values, **kw)
+        self.all_values = list(values)
+        self.bind("<KeyRelease>", self._filter)
+
+    def _filter(self, e):
+        if e.keysym in ("Up", "Down", "Return", "Escape", "Tab"):
+            return
+        t = self.get().strip().lower()
+        hits = [v for v in self.all_values if t in v.lower()] if t else self.all_values
+        hits.sort(key=lambda v: (not v.lower().startswith(t), v.lower()))
+        self["values"] = hits or self.all_values
+
+
+def all_brands(store):
+    used = {s.get("brand", "") for s in store.spools}
+    extra = set(store.settings.get("custom_brands", []))
+    return sorted({b for b in set(BRANDS) | used | extra if b}, key=str.lower)
+
+
 # ----------------------------------------------------------------- Dialoge
 class Dialog(tk.Toplevel):
     def __init__(self, parent, title):
@@ -504,8 +563,11 @@ class SpoolDialog(Dialog):
                       "net_g": 1000, "remaining_g": 1000, "empty_g": 150, "price": 18.99,
                       "diameter": 1.75, "note": "", "location": "", "dried": ""}
         self.is_new = spool is None
-        self.e_brand = self.field("Hersteller", s.get("brand", ""))
-        cb = ttk.Combobox(self.body, values=MATERIALS, width=28)
+        bc = SearchCombo(self.body, all_brands(parent.store), width=28)
+        bc.set(s.get("brand", ""))
+        bc.var = bc                       # .var.get() wie bei den anderen Feldern
+        self.e_brand = self.field("Marke / Hersteller", widget=bc)
+        cb = SearchCombo(self.body, MATERIALS, width=28)
         cb.set(s.get("material", "PLA"))
         self.e_mat = self.field("Material", widget=cb)
         self.e_cname = self.field("Farbe (Name)", s.get("color_name", ""))
@@ -553,7 +615,11 @@ class SpoolDialog(Dialog):
             except ValueError:
                 messagebox.showwarning(APP_NAME, "Datum bitte als JJJJ-MM-TT, z. B. 2026-12-05.", parent=self)
                 return
-        self.result = {"brand": self.e_brand.var.get().strip(), "material": self.e_mat.get().strip(),
+        brand = self.e_brand.get().strip()
+        cust = self.app.store.settings.setdefault("custom_brands", [])
+        if brand and brand.lower() not in {b.lower() for b in BRANDS + cust}:
+            cust.append(brand)            # neue Marke für das nächste Mal merken
+        self.result = {"brand": brand, "material": self.e_mat.get().strip(),
                        "color_name": self.e_cname.var.get().strip(), "color": self.color,
                        "location": self.e_loc.get().strip(), "net_g": net, "remaining_g": rest,
                        "empty_g": empty, "price": price, "diameter": num(self.e_dia.var.get(), 1.75),
@@ -587,12 +653,11 @@ class UseDialog(Dialog):
         self.cb.bind("<<ComboboxSelected>>", self.update_info)
         self.e_name = self.field("Druck / Modell", "")
         self.e_g = self.field("Verbrauch (g)", "")
-        self.e_h = self.field("Druckzeit (Stunden)", "")
+        self.e_h = self.field("Druckzeit", widget=DurationEntry(self.body, 0, self.update_info))
         self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
         self.info.grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.row += 1
-        for e in (self.e_g, self.e_h):
-            e.var.trace_add("write", self.update_info)
+        self.e_g.var.trace_add("write", self.update_info)
         self.buttons("Buchen")
         self.e_name.focus_set()
         self.file_info = {}
@@ -628,7 +693,7 @@ class UseDialog(Dialog):
         self.e_name.var.set(info.get("name", ""))
         self.e_g.var.set(f"{info['grams']:.1f}".replace(".", ","))
         if info.get("hours"):
-            self.e_h.var.set(f"{info['hours']:.2f}".replace(".", ","))
+            self.e_h.set_hours(info["hours"])
         if suggest and self.spools:
             s = suggest_spool(self.spools, info, self.spool())
             if s in self.spools:
@@ -643,7 +708,7 @@ class UseDialog(Dialog):
 
     def calc(self):
         g = num(self.e_g.var.get(), 0) or 0
-        h = num(self.e_h.var.get(), 0) or 0
+        h = self.e_h.hours()
         s = self.spool()
         mat = g * price_per_g(s) if s else 0
         power = h * self.settings["printer_watts"] / 1000 * self.settings["power_price_kwh"]
@@ -815,6 +880,8 @@ class App(tk.Tk):
             if hasattr(self, "settings_canvas"):
                 self.settings_canvas.configure(bg=p["bg"])
             self.place_watermark()
+            if hasattr(self, "s_brands"):
+                self.s_brands.configure(bg=p["field"], fg=p["ink"], insertbackground=p["ink"])
 
     def set_status(self, text):
         self.status.config(text=text)
@@ -1309,7 +1376,9 @@ class App(tk.Tk):
         st = self.store.settings
         row(2, "Filamentpreis (€/kg)", "eur_kg", "20")
         row(3, "Gewicht (g)", "g", "50")
-        row(4, "Druckzeit (h)", "h", "3")
+        ttk.Label(form, text="Druckzeit").grid(row=4, column=0, sticky="w", pady=5, padx=(0, 12))
+        self.c_dur = DurationEntry(form, 3, lambda: self.calc())
+        self.c_dur.grid(row=4, column=1, sticky="w")
         row(5, "Drucker-Leistung (W)", "w", f"{st['printer_watts']:g}")
         row(6, "Strompreis (€/kWh)", "kwh", f"{st['power_price_kwh']:g}".replace(".", ","))
         row(7, "Aufschlag Fehldrucke (%)", "fail", f"{st['failure_markup_pct']:g}")
@@ -1348,7 +1417,7 @@ class App(tk.Tk):
             return
         self.c_vars["g"].set(f"{info['grams']:.1f}".replace(".", ","))
         if info.get("hours"):
-            self.c_vars["h"].set(f"{info['hours']:.2f}".replace(".", ","))
+            self.c_dur.set_hours(info["hours"])
         s = suggest_spool(self._calc_spools, info)
         if s in self._calc_spools:
             self.c_spool.current(self._calc_spools.index(s))
@@ -1357,7 +1426,10 @@ class App(tk.Tk):
     def calc(self):
         if not hasattr(self, "c_rows"):
             return
+        if not hasattr(self, "c_dur"):
+            return
         v = {k: num(x.get(), 0) or 0 for k, x in self.c_vars.items()}
+        v["h"] = self.c_dur.hours()
         qty = max(v["qty"], 1)
         mat = v["g"] * v["eur_kg"] / 1000
         power = v["h"] * v["w"] / 1000 * v["kwh"]
@@ -1427,6 +1499,16 @@ class App(tk.Tk):
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
+
+        head("Eigene Filament-Marken")
+        ttk.Label(f, text="Zusätzliche Marken\n(eine pro Zeile)").grid(row=r[0], column=0, sticky="nw", pady=4)
+        self.s_brands = tk.Text(f, width=40, height=5, font=("Segoe UI", 10), bd=1, relief="solid",
+                                bg=self.pal["field"], fg=self.pal["ink"], insertbackground=self.pal["ink"])
+        self.s_brands.insert("1.0", "\n".join(s.get("custom_brands", [])))
+        self.s_brands.grid(row=r[0], column=1, sticky="w", pady=4)
+        r[0] += 1
+        note(f"{len(BRANDS)} bekannte Marken sind schon eingebaut. Hier ergänzt du weitere –\n"
+             "neue Marken, die du beim Anlegen einer Spule eintippst, landen automatisch hier.")
 
         head("Kosten")
         entry("Strompreis (€/kWh)", "power_price_kwh")
@@ -1506,6 +1588,7 @@ class App(tk.Tk):
                 n = num(v.get())
                 if n is not None:
                     s[k] = n
+        s["custom_brands"] = [b.strip() for b in self.s_brands.get("1.0", "end").splitlines() if b.strip()]
         theme_changed = self.s_theme.get() != s.get("theme")
         s["theme"] = self.s_theme.get()
         self.store.save()
@@ -1584,6 +1667,11 @@ class App(tk.Tk):
         tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in st.history)
         self.lbl_hist.config(text=f"{len(st.history)} Drucke · {fmt_g(tg)} verbraucht · {fmt_eur(tc)}")
 
+        if hasattr(self, "s_brands") and self.focus_get() is not self.s_brands:
+            want = "\n".join(st.settings.get("custom_brands", []))
+            if self.s_brands.get("1.0", "end").strip() != want:
+                self.s_brands.delete("1.0", "end")
+                self.s_brands.insert("1.0", want)
         self._calc_spools = list(st.spools)
         self.c_spool["values"] = [spool_label(s) for s in self._calc_spools]
         self.draw_stats()

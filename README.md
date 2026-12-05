@@ -14,6 +14,8 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 
 ## Funktionen
 
+- **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
+- **Druckzeit** bequem in Stunden und Minuten
 - **Lager** mit Farbmuster, Restgramm, Füllstand, Lagerort, Suche und CSV-Export
 - **Verbrauch buchen** – manuell oder aus `.gcode` / gesliced `.3mf` (Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, Bambu Studio, Cura, Simplify3D): Gramm, Druckzeit, Material und Farbe werden ausgelesen, die passende Spule wird vorgeschlagen
 - **Ordner-Wächter** – neue Slicer-Dateien im Export-Ordner werden erkannt und zum Buchen angeboten
