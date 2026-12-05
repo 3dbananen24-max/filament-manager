@@ -27,7 +27,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 MATERIALS = ["PLA", "PLA+", "PLA Silk", "PLA Matte", "PETG", "ABS", "ASA", "TPU", "PC", "Nylon", "Sonstiges"]
 SENSITIVE = ("PETG", "TPU", "NYLON", "PA", "PC", "ASA")          # ziehen schnell Feuchtigkeit
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20, "NYLON": 1.14, "PA": 1.14}
@@ -97,6 +97,8 @@ class Store:
             for s in self.spools:                       # ältere Daten ergänzen
                 s.setdefault("location", "")
                 s.setdefault("dried", "")
+                s.setdefault("sealed", False)
+                s.setdefault("opened", "")
                 s.setdefault("added", today())
         except Exception as e:
             messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
@@ -162,8 +164,10 @@ def is_sensitive(material):
 
 
 def dry_status(s, settings):
-    """(Tage seit trocken/geöffnet, überfällig?)"""
-    ref = s.get("dried") or s.get("added") or today()
+    """(Tage seit trocken/geöffnet, überfällig?) – eingeschweißte Spulen zählen nicht."""
+    if s.get("sealed"):
+        return 0, False
+    ref = s.get("dried") or s.get("opened") or s.get("added") or today()
     try:
         days = (date.today() - date.fromisoformat(ref)).days
     except ValueError:
@@ -328,6 +332,8 @@ def suggest_spool(spools, info, fallback=None):
             sc += 1
         if s.get("remaining_g", 0) >= info.get("grams", 0):
             sc += 0.5
+        if s.get("sealed"):
+            sc -= 2.5          # lieber eine schon offene Spule aufbrauchen
         if sc > score_best:
             best, score_best = s, sc
     return best
@@ -400,7 +406,8 @@ def ha_push(settings, spools, done):
                     "material": s.get("material", ""), "farbe": s.get("color_name", ""),
                     "hersteller": s.get("brand", ""), "lagerort": s.get("location", ""),
                     "prozent": round(100 * rest / (s.get("net_g") or 1)),
-                    "trocken_seit_tagen": days, "trocknen_faellig": overdue})
+                    "trocken_seit_tagen": days, "trocknen_faellig": overdue,
+                    "eingeschweisst": bool(s.get("sealed"))})
             post("sensor.filament_gesamt", total, {
                 "unit_of_measurement": "g", "state_class": "measurement",
                 "friendly_name": "Filament gesamt", "icon": "mdi:printer-3d", "spulen": len(spools)})
@@ -505,6 +512,8 @@ class SpoolDialog(Dialog):
         self.e_empty = self.field("Leerspule wiegt (g)", f"{s.get('empty_g', 150):g}")
         self.e_price = self.field("Preis pro Spule (€)", f"{s.get('price', 0):g}".replace(".", ","))
         self.e_dia = self.field("Durchmesser (mm)", f"{s.get('diameter', 1.75):g}".replace(".", ","))
+        self.sealed = tk.BooleanVar(value=s.get("sealed", self.is_new))
+        self.field("Verpackung", widget=ttk.Checkbutton(self.body, text="Noch eingeschweißt (ungeöffnet)", variable=self.sealed))
         self.e_dried = self.field("Zuletzt getrocknet (JJJJ-MM-TT)", s.get("dried", ""))
         self.e_note = self.field("Notiz", s.get("note", ""))
         if self.is_new:
@@ -535,7 +544,7 @@ class SpoolDialog(Dialog):
                        "color_name": self.e_cname.var.get().strip(), "color": self.color,
                        "location": self.e_loc.get().strip(), "net_g": net, "remaining_g": rest,
                        "empty_g": empty, "price": price, "diameter": num(self.e_dia.var.get(), 1.75),
-                       "dried": dried, "note": self.e_note.var.get().strip()}
+                       "dried": dried, "note": self.e_note.var.get().strip(), "sealed": self.sealed.get()}
         self.destroy()
 
 
@@ -580,7 +589,8 @@ class UseDialog(Dialog):
     @staticmethod
     def label(s):
         loc = f" · {s['location']}" if s.get("location") else ""
-        return f"{spool_label(s)}  ({fmt_g(s.get('remaining_g', 0))}{loc})"
+        seal = " · eingeschweißt" if s.get("sealed") else ""
+        return f"{spool_label(s)}  ({fmt_g(s.get('remaining_g', 0))}{loc}{seal})"
 
     def spool(self):
         i = self.cb.current()
@@ -635,6 +645,8 @@ class UseDialog(Dialog):
         rest = s["remaining_g"] - g
         lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} = {fmt_eur(mat + power)}",
                  f"Danach Rest auf der Spule: {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
+        if s.get("sealed"):
+            lines.append("Diese Spule ist noch eingeschweißt – sie wird beim Buchen als geöffnet markiert.")
         fm = (self.file_info.get("material") or "").upper().split()
         if fm and not s.get("material", "").upper().startswith(fm[0]):
             lines.append(f"⚠ Slicer sagt {self.file_info['material']}, Spule ist {s.get('material')}.")
@@ -752,7 +764,7 @@ class App(tk.Tk):
         st.configure("TNotebook", background=p["bg"], borderwidth=0)
         st.configure("TNotebook.Tab", padding=(16, 8), font=("Segoe UI", 10, "bold"), background=p["head"], foreground=p["muted"])
         st.map("TNotebook.Tab", background=[("selected", p["card"])], foreground=[("selected", p["acc"])])
-        st.configure("TButton", padding=(12, 6), background=p["btn"], foreground=p["ink"])
+        st.configure("TButton", padding=(10, 6), width=-4, background=p["btn"], foreground=p["ink"])
         st.map("TButton", background=[("active", p["border"])])
         st.configure("Accent.TButton", background=p["acc"], foreground="#ffffff")
         st.map("Accent.TButton", background=[("active", p["acc2"])])
@@ -829,6 +841,7 @@ class App(tk.Tk):
         tv.tag_configure("low", background=self.pal["low"])
         tv.tag_configure("empty", foreground=self.pal["muted"])
         tv.tag_configure("dry", foreground=self.pal["warn"])
+        tv.tag_configure("sealed", font=("Segoe UI", 10, "italic"))
         return tv
 
     # ---------- Tab: Lager
@@ -850,10 +863,11 @@ class App(tk.Tk):
         btns = ttk.Frame(f)
         btns.pack(fill="x", pady=(0, 8))
         ttk.Button(btns, text="+ Neue Spule", style="Accent.TButton", command=self.add_spool).pack(side="left")
-        ttk.Button(btns, text="Verbrauch buchen", command=self.use_spool).pack(side="left", padx=(6, 0))
-        ttk.Button(btns, text="Aus Slicer-Datei …", command=self.use_from_file).pack(side="left", padx=6)
+        ttk.Button(btns, text="Verbrauch", command=self.use_spool).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="Slicer-Datei …", command=self.use_from_file).pack(side="left", padx=6)
         ttk.Button(btns, text="Nachwiegen", command=self.weigh_spool).pack(side="left")
-        ttk.Button(btns, text="Getrocknet", command=self.mark_dried).pack(side="left", padx=6)
+        ttk.Button(btns, text="Getrocknet", command=self.mark_dried).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="Eingeschweißt ⇄ offen", command=self.toggle_sealed).pack(side="left", padx=6)
         ttk.Button(btns, text="Bearbeiten", command=self.edit_spool).pack(side="left")
         ttk.Button(btns, text="Duplizieren", command=self.dup_spool).pack(side="left", padx=6)
         ttk.Button(btns, text="Löschen", command=self.del_spool).pack(side="left")
@@ -862,9 +876,10 @@ class App(tk.Tk):
         heads = ("#", "Farbe", "Material", "Hersteller", "Lagerort", "Rest", "Füllstand", "Trocken seit", "€/kg", "Notiz")
         widths = (40, 120, 85, 95, 105, 75, 190, 130, 60, 120)
         self.tv = self.make_tree(f, cols, heads, widths, right=("id", "rest", "preis"), tree=True)
+        self.tv.configure(selectmode="extended")
         self.tv.bind("<Double-1>", lambda e: self.use_spool())
         self.sort_key, self.sort_rev = "id", False
-        ttk.Label(f, text="Rot hinterlegt = fast leer · Orange Schrift = trocknen fällig · Doppelklick = Verbrauch buchen",
+        ttk.Label(f, text="Rot hinterlegt = fast leer · Orange Schrift = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = Verbrauch buchen · Strg+Klick = mehrere wählen",
                   style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
 
     def sort_by(self, col):
@@ -895,22 +910,41 @@ class App(tk.Tk):
         if s:
             r = SpoolDialog(self, s).show()
             if r:
+                if s.get("sealed") and not r["sealed"]:
+                    r["opened"] = today()
                 s.update(r)
                 self.persist()
 
     def dup_spool(self):
         s = self.selected()
         if s:
-            c = dict(s, id=self.store.new_id(), remaining_g=s["net_g"], added=today(), dried="", location="")
+            c = dict(s, id=self.store.new_id(), remaining_g=s["net_g"], added=today(), dried="", location="",
+                     sealed=True, opened="")
             self.store.spools.append(c)
             self.persist()
-            self.set_status(f"Neue volle Spule {spool_label(c)} angelegt.")
+            self.set_status(f"Neue volle, eingeschweißte Spule {spool_label(c)} angelegt.")
 
     def del_spool(self):
         s = self.selected()
         if s and messagebox.askyesno(APP_NAME, f"Spule {spool_label(s)} wirklich löschen?"):
             self.store.spools.remove(s)
             self.persist()
+
+    def toggle_sealed(self):
+        sel = [self.store.get(int(i)) for i in self.tv.selection()]
+        sel = [s for s in sel if s]
+        if not sel:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst eine oder mehrere Spulen auswählen (Strg/Shift + Klick).")
+            return
+        make_sealed = not all(s.get("sealed") for s in sel)
+        for s in sel:
+            if make_sealed:
+                s["sealed"] = True
+            elif s.get("sealed"):
+                s["sealed"], s["opened"] = False, today()
+        self.persist()
+        what = "als eingeschweißt markiert" if make_sealed else "als geöffnet markiert (Trocknungs-Uhr läuft ab heute)"
+        self.set_status(f"{len(sel)} Spule(n) {what}.")
 
     def mark_dried(self):
         s = self.selected()
@@ -922,6 +956,8 @@ class App(tk.Tk):
     def book(self, r):
         s = r.pop("spool")
         s["remaining_g"] = max(s["remaining_g"] - r["grams"], 0)
+        if s.get("sealed"):
+            s["sealed"], s["opened"] = False, today()
         r.update(spool_id=s["id"], spool=spool_label(s), material=s.get("material", ""),
                  date=datetime.now().strftime("%Y-%m-%d %H:%M"))
         self.store.history.insert(0, r)
@@ -971,11 +1007,11 @@ class App(tk.Tk):
             return
         with open(p, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
-            w.writerow(["ID", "Hersteller", "Material", "Farbe", "Lagerort", "Netto g", "Rest g", "Preis €", "Getrocknet", "Notiz"])
+            w.writerow(["ID", "Hersteller", "Material", "Farbe", "Lagerort", "Netto g", "Rest g", "Preis €", "Eingeschweißt", "Getrocknet", "Notiz"])
             for s in self.store.spools:
                 w.writerow([s["id"], s.get("brand"), s.get("material"), s.get("color_name"), s.get("location", ""),
                             s["net_g"], round(s["remaining_g"]), str(s.get("price", 0)).replace(".", ","),
-                            s.get("dried", ""), s.get("note", "")])
+                            "ja" if s.get("sealed") else "nein", s.get("dried", ""), s.get("note", "")])
         self.set_status(f"Exportiert: {p}")
 
     # ---------- Start-Warnung
@@ -1446,7 +1482,7 @@ class App(tk.Tk):
             "id": lambda s: s["id"], "farbe": lambda s: s.get("color_name", "").lower(),
             "material": lambda s: s.get("material", ""), "hersteller": lambda s: s.get("brand", "").lower(),
             "ort": lambda s: s.get("location", "").lower(), "rest": lambda s: s["remaining_g"],
-            "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: dry_status(s, st.settings)[0],
+            "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: -1 if s.get("sealed") else dry_status(s, st.settings)[0],
             "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(),
         }[self.sort_key]
         rows = sorted(st.spools, key=keyf, reverse=self.sort_rev)
@@ -1461,20 +1497,28 @@ class App(tk.Tk):
             tags = ["empty"] if s["remaining_g"] <= 0 else ["low"] if s["remaining_g"] < low else []
             if overdue:
                 tags.append("dry")
-            dry_txt = ("⚠ " if overdue else "") + (f"{days} Tg." + ("" if s.get("dried") else " (offen)"))
+            if s.get("sealed"):
+                tags.append("sealed")
+                dry_txt = "eingeschweißt"
+            else:
+                dry_txt = ("⚠ " if overdue else "") + (f"{days} Tg." + ("" if s.get("dried") else " (offen)"))
             self.tv.insert("", "end", iid=str(s["id"]), tags=tags, image=self.swatch(s.get("color", "#888888")), values=(
                 s["id"], s.get("color_name") or s.get("color", ""), s.get("material", ""), s.get("brand", ""),
                 s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
                 dry_txt, f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
-        if sel and self.tv.exists(sel[0]):
-            self.tv.selection_set(sel[0])
+        keep = [i for i in sel if self.tv.exists(i)]
+        if keep:
+            self.tv.selection_set(keep)
 
         total = sum(s["remaining_g"] for s in st.spools)
         value = sum(s["remaining_g"] * price_per_g(s) for s in st.spools)
         n_low = sum(1 for s in st.spools if 0 < s["remaining_g"] < low)
         n_dry = sum(1 for s in st.spools if dry_status(s, st.settings)[1])
+        n_sealed = sum(1 for s in st.spools if s.get("sealed") and s["remaining_g"] > 0)
         self.lbl_summary.config(text=f"{fmt_g(total)} Filament auf Lager" if st.spools else "Noch keine Spulen")
         sub = f"{len(st.spools)} Spulen · Restwert {fmt_eur(value)}"
+        if n_sealed:
+            sub += f" · {n_sealed} eingeschweißt"
         if n_low:
             sub += f" · {n_low} fast leer"
         if n_dry:

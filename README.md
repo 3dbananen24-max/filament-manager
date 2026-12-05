@@ -17,6 +17,7 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 - **Ordner-Wächter** – neue Slicer-Dateien im Export-Ordner werden erkannt und zum Buchen angeboten
 - **Direkt aus dem Slicer** – auch beim Drucken per WLAN/Cloud: Der Filament-Manager wird als Post-Processing-Skript eingetragen und bekommt so jeden Druck mit (siehe unten)
 - **Nachwiegen** – Waagenwert minus Leerspule = echter Rest
+- **Eingeschweißt / offen** – ungeöffnete Spulen markieren (auch mehrere auf einmal); für sie läuft keine Trocknungs-Uhr, sie werden erst vorgeschlagen, wenn keine offene passt, und beim ersten Buchen automatisch als geöffnet markiert
 - **Trocknungs-Erinnerung** – PETG/TPU/Nylon/PC/ASA nach 30, Rest nach 90 Tagen (einstellbar)
 - **Warnung beim Start** bei fast leeren Spulen oder fälligem Trocknen
 - **Verlauf** mit Rückgängig, **Statistik** pro Monat und Material
