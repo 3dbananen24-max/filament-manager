@@ -31,7 +31,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -62,7 +62,7 @@ DEFAULT_SETTINGS = {
     "ha_token": "",
     "ha_auto_sync": False,
     "custom_brands": [],
-    "sb_url": "", "sb_key": "", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
+    "sb_url": "https://vxiboujtydcdlitdypvz.supabase.co", "sb_key": "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
     "sync_enabled": False,
 }
 
@@ -192,6 +192,9 @@ class Store:
                 self.next_id = d.get("next_id", max([s["id"] for s in self.spools], default=0) + 1)
             except Exception as e:
                 messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
+        for k in ("sb_url", "sb_key"):
+            if not self.settings.get(k):
+                self.settings[k] = DEFAULT_SETTINGS[k]
         t = now_ms()
         for s in self.spools:                       # ältere Daten ergänzen
             s.setdefault("location", "")

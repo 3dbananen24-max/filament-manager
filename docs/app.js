@@ -193,9 +193,11 @@ async function sync() {
 function setSync(state, text) { const b = $("#sync"); if (b) { b.textContent = text; b.dataset.s = state; } }
 
 // ------------------------------------------------------------------ Anmeldung
+// Projekt-Adresse + öffentlicher (publishable) Key – geschützt wird über Login + Row Level Security.
+const DEFAULT_CFG = { url: "https://vxiboujtydcdlitdypvz.supabase.co", key: "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC" };
 function showLogin() {
   $("#app").hidden = true; $("#login").hidden = false;
-  const cfg = LS.get("cfg", {});
+  const cfg = Object.assign({}, DEFAULT_CFG, LS.get("cfg", {}));
   $("#lUrl").value = cfg.url || ""; $("#lKey").value = cfg.key || ""; $("#lMail").value = cfg.email || "";
   $("#cfgFields").hidden = !!(cfg.url && cfg.key);
 }
