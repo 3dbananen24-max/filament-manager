@@ -18,16 +18,20 @@ import os
 import re
 import sys
 import threading
+import queue
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
+import uuid
+import copy
 import zipfile
 from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "2.6"
+APP_VERSION = "3.0"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -58,6 +62,8 @@ DEFAULT_SETTINGS = {
     "ha_token": "",
     "ha_auto_sync": False,
     "custom_brands": [],
+    "sb_url": "", "sb_key": "", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
+    "sync_enabled": False,
 }
 
 PALETTES = {
@@ -66,6 +72,8 @@ PALETTES = {
     "Dunkel": dict(bg="#16181d", card="#20232a", ink="#e6e8eb", muted="#9aa1ab", acc="#ff6b3d", acc2="#e0552a",
                    field="#262a32", head="#2a2e37", border="#3a404b", low="#4a2620", warn="#f5b14c", btn="#2a2e37"),
 }
+
+PAGES_URL = "https://3dbananen24-max.github.io/filament-manager/"     # Handy-App (GitHub Pages)
 
 ICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAcBElEQVR42s2beZAd13Xef+fe291vncFgsJASdwEkOCApgmNSsSQbTLzElmSpXK6pRPGWRVksl+1yonIUlVOKYyd2KeU1FSdOolhJpbIITqSoRNkVW6FhSZEoEVwgYkgCICWIpEkQwCxv3nv9uvvee/JH9xvMDCGRKtKKX9XUvHpb99nP+b5zLX/2D1laWrJ79+61N9xwgzl37hyAvgaf/XP9MEePHnWA+XofOHDgnpnbb7997vbbb5+7/o1v3AXI11PKy/3Wq7LOa/tzS7b+fyxMX7nttjftL/CLRvVOjXIY0RuAeUXnRcXVJtYoIpdAVlT1GWPklEYeSYycOHXqwWe2KpalJeHY5d//c6KAJQvHFIgAN99xz42E+C5VfYfAtxkjsyIGRUEV1St5tiACiCAIqkqMcSzCQyC/b9V/fHn5keXLl1yyr4Ui5NV/f8lMLX7otsXvUeVvq/I2a21XVYkaQWNUrZUjgtCIuuO3FFRVa81IrRFrjEHEEEKoROQPo8R/f+axhz626RH1I37rFbDFAjcv3PWXRHi/iPkeRIghoKq+EdZMr9MY+OteVAHVbb6hoFEVFRFnTB1hqvELUfRDU0UcPXrUHT9+3H/LFDC94KFDi1er5ZdBflxEiDFEVVWRWmgBTHOFoFAqVLE2l17hRgyQCCQGXPO9eFkhimoEMNZaEKLGT4iXn3vyyQefBCxX/unXVAFT1423LCwuqchvWiNXh7ApuN0URmphx7G+oxkn7E/hmlSZT2DOKm1T32uhwqoXVjw8WwgvlLDu61hoG8hM7RmX/VwjihrrrGocaOT9px8/8a+3hEX8s1DA9Ifl4OG7ftWK/VnVSIzRi9TZfCr4OEChsD8V7ukrd3cDB7PAbvF0JGBUUd1uKBEhijDBshotT1eOB0eWBzaEZydKItCxtX2n0qlqEDHWWkMM8T9nrvp7J0+eHH0zSpBvRvjFxcXOcKK/Z4z7/uCrgMjUc7ECkwhFhIUuvH0u8pZuyTwVIQSqJh0Ya7HGYI1pvg6KEqISQiSGADHgRHHGsC4pX8xTPrlqeGRY+3nH1iF1WQ8anEtcCOFBh/mB5eUvvfBKq4S8UuGvXlzs9HO9z1p3r/dVJSLJ1phYC3BjC/7m/sh3dgpMVTBRwSYJ7TQhcxYrdXkLdYkjNl4gIlgjGDEYESJK4SN5WeHLikwiJkn54iTjwy9aTg1hxm03s6pWzrkkxLjs1HzX8vKXXmjyQng1ChCAO+64ozPx7pM7hbcCZazd/Yf3w4/OTUirCbkaOu2MXppgRCi8Jy89ReXxMaK6pSxMc32TNa0xZM7WSkvqrD8qPcO8INOApBn/c9Di3z0vRIX2Fm9QVW+tc1HjKRP4nieeOPH8y4WDvEwPb44dO6YHb73rPufc9+0UfhRgl4MPXBv59nTEahHodNrMtBJUYTgpGRYlMUactbQSS+osztbesBkCqkRVfIgUPlBUnioEjAjdLKXXSrHGMCwrBqOcXQk8EXv802csX5vArAO/UwkxPNpy/i0nT57MpxX2SkLab1TqPvWpT4WDtx75NZckP7JVeCew4eENHfjNGytu0iEbatk706WdWIaTkkvDMZUPdFspu7ttZjotssQhCD4EiiowqTyFD/gQQMFZSydN6LczOlmKMcKoqBjkBarQz1J6rYy1MrI7jHn7XsuTheVsDl3bZGgRE2OsnEteV3luuXTx+f9+9OhRd+7cufjKFbC0ZM996lPh4KG7ftA69+vBe7/V8hsebunCb91QkhUjSFvs67UJUbmwMSIvK2Y7Leb7HbLEUfrA+njC+njCcFI1Fo7EqIQYqXwgrzyjomJYlExKX1u/VVvfGcPGpGA4KcmcY7adUoqlyse8fV44XTpOb1eCjTFUziW37Zrfv/bwg1/4/NLSkl1eXtZXEgKmifs9E588JsJ8U7LM1O1vasO/vKFE8xHtboeZLGFcVFwa5nSyhF3dFkaE0aRkkJdEVbKktm7mLNYaZMelp5WgbPJFXnpEoN/K6LdSFFgfT9jIC+Z6bfqtlFEZWB+O6LVb/MNnWzwwqJNjkxPq2UQkKPHOM6cefvxK+cC+1PhLZnl5Oc7Mv/7fOOu+PYQQRMQKUCn0HfzWjZ6sGNJqhN/IS1aGObv7HXZ1MnyIXByMGZeefjtld69Nv501CTHUlp6UDCclo6JkXFaUPqBA5iz9dlbHvQiDxvKpc/RbKalzrAxzVJV+O8U5x8ZozHfPWz47tFyqIDWgIKqq1tgkqt6+cuH5j7C0ZNjhBXan6y8fOxYO3nrXd1hrfj3GEKZNjgFyhV+6PnKTbqBpi7l2Vgs/ytk/26WdJowmJRc2xrTShL0zHVpJwqTyrIxy1scTCh+IKhhrsNZijAERfIzkpWdjUivkcghkRFVWRjlQv9ZOHSujCVGVmVaKiiVOxtw1l/D7a+aya9f5wCfO3bhrz9VnVo7/0cmdoSBXqvkHbz3yx9a6ozH4gIi1AqsV/PhV8N65DVaDcPVMh1FZcWljzL6ZLlniGIwL1vOCPf02nTSl8J6VYU6IkVaa0E5TuomhZepcsvURtG6iRk39z4taCXPdFu00oagqLgzGdLKEuV6bKkTOrw2Z7bSYaadcGE7oasXH8hk+9IwwdzkUooiRqPFswuS25eXlasvstcUDlpYsy8vxlsOL9xpjPhhijFPXLxSubcHPv27CuKjYO9MlROXFwZjdvQ7tNGEwLhjkBVfN1srYyAsuDce005TdvQ7zbUfXwcUSHhoKnxvA/WvCFwbCk2O4WEHLKPtTYSZzJFkd96uNpbtZSjdLWBsX+BDptlKyxHJpY0yWJPRbKRfHFXd0Io8WCc8UzQwBohqjc26Px51dufD8o1urgtuUHzgGaNSfMs6AakTEGIFJqDu8tJqQdtpYI5xfG9NNE3pZwsakZD2fcNVsj8RZVoc546JiT79LN7UkKCcGwsdXDA9sGM6XdT7RLW7oBPYkcFdXedd85C0zSquT0koTVjZG+BCZ73fYv6vLC2tDzNiwq5Mx02lxaTjm6l09ZnttitGI9+zL+Jmh3byANP0yMfwU8J+OHz8ed4aAAeLCwuJ1Hn0CpAWKgEwiHOjAb1+XMykr9u/qMZyUrI8Lrt7VI8TIC+sj9vQ7tFPH6jAnLz17Znt0LaxUym88Z7hv1VDEerpLp5DI1iqgtVLyWIfHvbPK+14fuK4FwyhcGoywxrCn36EKgfNrQ/bOdGkljufXhrRTx1y3zfnBiJ4TPvB8l8+uQc/VI3UdCmKi8qYzyye+2KBYwTRNjwHwxB+y1rVVYwDESO3+75iLGF/SaWeowmBcMNvJMEZYGeZ0s4RO6hjkRW352R59q5wdw984bfkflwyZ1F1jInUdCrr9LzZeMOvqev5Ha8KPnXZ8cUOYMcr8TBcfAmujCZmzzHZadTVAmeu2GBYlPgT67YyyrHjHXEC3gC+qGo2xCPGHa5lflM2aP3UJVX5AVXVqoDLWI+1buhWTCL00YTgpEYFeljKalPio7Oq0KHxgfVywe6ZL1yqnx/ATT1nOFcJuV3tj0G+MVkw/ExXmHKwH+OmnLJ8fCD2j7O53m7LpmelkiAiDvKSdJiTWMpiUdBJHJZY704IDbSEPUyRKTIwRhe9bWlqyDYK0CVfFAwfu3Atyt2qUaeznEe7pK/OU2CTBCIyKkm4rBYFBXjLTTrGbnlBn+ZUK/sFXLBcq6NvLffoVMMBQ/71UL17rcCkV3vdVy9M5dJ3Q77RYHeaowmwnYzgpiRrpt1LyoiJqJE0T2lrx1pnIRDdRKVGNasQcPHny6YVpCjAsLRkASezd1pqe1rDTZoTe3Q2EEOtS5AMhRjpZwqT0RI10s5Rx6Qkx0munJNQxf2YizFxZeK2BDBFjrDXGWRER9KWKCI0SViv4lWctMSq9LAGpB61ONjVKRTtNAJhUnk6aUAVY7ARSgenUrarBGCPB8JZp6JvFp59ukNV4RMTQKACv0HfCwcxTad2h5aXHWUtiLMOiJEsc1tZ9eitN6TvhxAbct2qYs3VSu4KXi3POquqFEMJnYwzHo+qfGtsoAo07PWHGwecGwqfXhJ6FTpYxKkoE6uar6RnSxDIuPIk1eBGudxV7U6HU7Q2PEBc3G59erzeFoRemBpi2vftTmJcAph5fi8rTSiyKUvlIJ03woR5m2pnDqPLxlTrby0unDBURESH3Ib7PRHvrmccf/o7Tyw/da0LrUNT4HpSLItbsxMu0gdo+dslQRaWTOkKsR+d26vAhEmKknTiqUDuSsY6eBK7NamyyAW6k+eVD09xnjh8/Hpq7u7EBKkQaQPOaVGlLwFjbDCuR1NUXjKqkzlJUHhGh4ywvlPDAhqFjNkvPNsQbGIG8/czyiV994okvXWqSsHnyyf+7cfrUiQ979feiel6M0a1DS1ToGDg5Ep6a1LnAGsOk8qTOIQJlCCTO1tBaVKwzOI1cnyl+ClGLiKqCyLUN3RbNlrjb07wp0lx93oFRxVhDiJGo4IyhChEj4Kyh9AFrDG0Dp3PhfFmXOt0e9NFaa6KGDz556sT9Bw4cyKbJdwq0HjhwIHvq8UdPxRjfK2Je4gVW6qrw2EjITI0dlFUNmlgRKh9x1iBAiBFnLKrKniRuvRcBRVR3XbhwYWazDN5zzz0zqM6xScrUz+Zcjd5aEUJjUmsEHyKmZj2oQsRaixV4runwdri/GmOsD/5iQvk7gDl79my5I+Fp85o988TDH/MhPC7G2p2jq1LD5gDWWkKs3zbGXL4nofYAI6jCLqvb4r8xck+kPbepgOFw6ASSnUE7xe2NyCaOJyJE1QbOqkFO00h8qZKX1jPVKGIQZHl5eXm4dRDZ+cmjR48KoFY4YYxsJuStbetFX4eENdNr1dePqtvuzzRe2L4yE2WrqpbXNNpUkFfNw3/DJqcuc68Iqv9Gn32tlgVEanlN40J6JeS00Mu4/dSttbG+boG0p/D2nNOXalvEqEYQDjWx/3XB2KYjVRXuaK5jdgq/29YhFuP0Wpc9csotyhaPLa/cfaoxNm4q4NFHH11XZHVL+CPAiq+R2xBrN1MgquKsaTi7+vk0Qb4urfv5naRPjDE4666WdObdddd5IN15RwsLCykQb7ll8S9aY4/EGOPOpQgBXp/VgvsYazBl5z2p4pp7FoH1sD0s61ZDN0Lwq1MFSNOWrjRvqjZvrHpQEUKMWGMwAj5EEmOIWpeb1FlCiEwiHGzXvJ/f2XiISIwxGpEPveHWNx4+e/ZsMV2HWVpasoBZXl4uDx1avFodvzOlyLc+okLPwkJHKSP4EEidJTYkS2INIdQZ39oaYRIRvlbudCIBZOBcPgAwS00rjOhXRRqOQutS9mwp5Fhig9EbYyh8wNlaGWXlyRKLamTkI9dksNhTxvEyKzxtuJoOe68V9+lbFhaXGs4hHKvpq3jo8OL3RqN/bEQOxhh0q/WN1CTrrR3l5jaMghJCoNU0PlEhdZayuU9rDJX3eDEcnVVmNskTVRFBRZ9dXl4uAXFP161wQHl8ardITVG/UMBqtMzHqkZ2m8bHdFo4a8krT6eV1s9Lz1ya8q7dkf+9eiW0XYxqUBGzX0Q++uipp07dfOtdJ1UIgh5W5IiIEEKIO2PfNJ3pO3dH2lZYG9etb5ZYBuMCawRnDJPSk7oaBuqkCYjwrpnAAwPDf7tgmLWoCIhyupkFrDlx00315gbm4a19gBMYeOXpypEIFCHQThOqEPAx0p0ORDHSa6VMipJhgLfMKPfOKmv+Mse/NRhUVWMMUYw5bJx9t7X2R4yxR1SjqsaXCG8FNgLc2VW+f04ZRciLkm6WIsC4rOhkCapK4T3tNCHEuOkJ6x7++j5lfpM9EiLyUFP+xXDsWO0c3n8phDARMXaaCCPw4NBijZCXtbsbEfKyajRcT2LdLEFEGE5KVIT3vT6wL6nd1sqV6DgxGmMM3vvgvW8SnuxMeoa6JU8F3n9NoG2FYdFMnq2UfDqFZimTyqOqtFLHxAfWRjkdW4/0N7aUv7I3shHEGg1Yq58DOHHiRJgSBebMmUefU3jYmBoPjM0o+sCGsC4pvqzB1G6WboIi/Va6SVvNdVts5AVDr1zXgg/dGMgaytxdmYE0IuIa2P0lK3BWwDdl7BevD9zZg2GA9VHOrk4La4T1vKCT1rzhxqQGRqwYJkVJaRxfHgkdU3vQu/fGeGNbZOTj1+6IxcnNcrgVEkP1vqaeqlKjqs8WyhfzlEwio9LTa6WEGBkVFf1WhiAM8oJ2WhMXKxsjhlH4C33lN28KdC2s+1ogI6+Mi3dSC6sKv3JD4B27lWE0rA5HtFJHr5WyMakhsNlORuFr5rnfzpj4gIuBMz7jA181eK1d/6pU449dBate/uD3lpfLpvroNkjMqjvWbGPZpqfACXxy1WCSlGFeYI2h38pYH0/qxqTXYjCeUFSB2U6L1FouDUYMovCmGeU/HvS8eUZZ941QjXWv9AcwirDi4XBH+fDBwNt2K4NoWB2OQWF3wwmsjibMddsYI6yOJnSyhNRaBnlBmjjuH1i+PIKPXao5ghWP/OB85B9dEz4RQRZerDFBu3XkvnjxTy/u3nPVW611b9AYoyImM3CugMN9y7VM8GLpt1KGk4oQaygKhJVRTq+V0G3icZgXmCRlbya8bS5ysK2MgnChEgahjs0i1iEyfZ4auL2j/MTVkfe9PvL6lrARhJWNMVGVfTNdEHhxfUQ7TTYhsbys2NvvUoSAn0z4Ch3+1fOGroEzE8P37oq0LNq1Ym7rRNN/7MXf+8l77pFjy8sqWzhBe+zYsXDLwpF3inX/K3gfRMQa6hucQuPjouSqXT0qHzm/3kDTDRw+Lj1XzXYxxrA2yusw6bToZQl9C2VUnsrhsbHwTFEvRanWaPE1mbLQ1PmOFYYRhoVnfZTTShy7+21QeHETHm/jQ+SF9WEDySe8sDZiJjW8//kun1urgdWLHn7iqsjfvyaElUqk64yZqH/zNf/1sc/r0pK9EjXGwYUjX7LGHokhxK3U2M9co/zV7gZDLPv6bTYmJWujCftneyTONEqomaPMWcZlxepoAkAnS+mkCV0npKYBA/Ryo0OT8EZeGZeevCgJMbKr06LXSqlC5MJghLOWPf0OUZUX1jbotlLmOi0ujQtSX3C8muEff9Uw6y6j0Kmg/+XWKFe54FNr3UYVP3PdR09+py4tWXslZnj3vtf9qTHmr8UYVUTMNCE+uCG8ac6xO44psTUx2RCX7TSh20pRhZXhGBB6DbkpCOOyYjQp2CgCG1Vgo4qMgzL0kfUisDLxrOYlw7xObt0sZb7XoZU4NiYlFzfGtNOE+V6HqJHza6PaM3ptxqWnGOesJT0+cM6xdQ3VCbrqRWatfuatM9y4WsU4n7kbfvLWfSdmP3r/k3IFetweO3Ys3Lxw5D5r3dv8llCYRLg6g397U0nMR/T7PTqJZW00YTgpN9ngvKpYGeaICLOdjE6aIEjN/Vee0tdI81b42RlD4iytxNFqdoPyyrM+LvAhMNdt080SSh94cTCilSSbCfHiYMhMp8VPn2txclhT+KEeDYOx1sYQH333vslb/85V7rOplTsAch+/fO353Ytfb0FCD97+bTdK0JNAq6kWYgUGHu6egX9xzYRhnrOrUcIgL1kb5cx0Wsx2MlSVQV7vABip0dt2mpA6uwmgbGcH60muDIFJ6RmVdZLtZimz7QxrhI1Jyeowp9/O2NVtUfrIhcGQ+XbKL53vcN9FmEs2oXgFgohxXRO/86EvP/SZMz90+7v2tu3HB2XwvcS6sY/vvVLTrktLS/Yz9//Ryu69V11y1r2z2RMw2uzonc3hdOl4225hYzRGxTLTTsmShPV8wqioSKyl38roteouMa88o2ZpatywO5Oq3gQZTUo28pLBpGBUTAWv3b3bSqlC4OJGTl5WzPc6zLQzxqVnZWPEfDvlV17s8ImLsDvZtiwVnEtcDP6XHzv18O9+cGEh/aE/ObX83kN7751J7fVFVKPK26+4I7S8vKxHjx51Dz34hS/Nze+72bnkjTHW/UGk5u5O5/BE4fju+Xo5YRTqzrDfSglRWcsn5M2uTydL6bczullCmtStdQ2nsYkzZomll6XMdlrMdlpk1lL4wOooZzAuaCWOvf0uaWJZGRcU45xep80/P9/mE43lt63LOediCH9y+vGHf2xpackuAR85d07Hh193qpPI3y2DvhjhQ/IyO4JmcXEx28j5E2PNYrMs5abD0rqHG9vwwWs9b2DEuhdmu226qaOKkY28YFxWiEKaWNqJI212hKag6uUtccVHpWzW5Ka9fbvZGkutZeI9K8MJfRO4YLv84rMJD29sc3tUNVhrbYzxmcokd3/lsQde3IJAA/C1pTv+FsgfXHfs0efklWyJHjq0eHW0/KERcziEy0qwzV5wYuC9r1Pe2cupyroPn2lndBJHVGVSVYyLOvldBi/Ztic4XZM3AomrF6paqWvw/8AgLzC+op0l3J+3+fXnDGuebfTbpvAaX4gav+tsfcBi22JUA1prE+v2lazKWiAsLNx9lZf4aWPMQvB+c2fQSF3PBwEW+/CefYE3JhPKqqISS5omdNKExNYURGhW40Ks1+SmMJUzBmsN1tQnRqpmZ2hSlrhYgx+nQ4v/cMHxmbWaKEnMzi1R66LqC1FDLfzX2RfWpSX7TxaO6S/8AlG+mcMRtRLCp6xxR7yvfDMzbJ4LGDZU9Jtn4R1zgTvTgnasqFTx1IvSztpGULPZAKnWZIaPiveBGAKWSCpQ2oTlMuWTa47ja3XLPOO2nSO4HPMxnosa3nZ2+ZHlV3qI4ptZl7dAuOWWW/q43oeNsUsh+GZlvT4nMJ1pp0PPgY7wHTORuzqB61xFj0BChOb8zFZkeYrpezGM1PJccDySOz4zMDw+UoLWVLvIFtpNNSBirHUSQrhfK/+jZ848+tw3c57omz0wsRlPNy8c+VkR889ETDsEH2TL6vzUspNQN0+pEfalcE0G12fKnkTZZSOdGr2ijLAahBUvnCsMzxRwvoRJUDJT4xIi21bkY0O3OVVFI798+vETP9/c28tuiL/aIzPC0pLh2LFw821H7hA1v2aM+a6oSgwhbDkntHmAYrr/UzazuW5Zs9/KnEpz96mpQdnpdyPbBTfGOGMsIYQHYwzvO/vEI8e3nmb5lhya2hpjNx/+th8V9OfEmNuoYerpEoSZeoVsOTT1Ddklfclqd1TVKCJGjDFGDDGGryD8xpOP9X4bjvtv+aGpnW0zoAsLC2nQzo+o6HtE+HZjDDHW55xU1b/MkbkrH50TsfUmiWlKpT4C+pFQuN89e/aLgy1nFsP/34OTO5LOLYfvfDNqlxT+MnCrtWZLvdfLLO1OxmaaEBsdxRhQ5SkjfDoYOXbmyw/+n6mLN0NbfLV0obzGh6TN9ptasjffdvawYN6syhGUWxW9RmAOmNlSOBRYR3WA8DxinhDhIVX5fCzWTjZM0tbQC68VT/oanx3ednjaXCkuFxcXk7Ise3lMd1tfd5SV8bElrUtleXG0VdjtIzrAq7f4t0oB284ZTlHnBnx9uSwtR48etfXn9+mfhdBbH/8PAUO3d74iFZkAAAAASUVORK5CYII="
 
@@ -99,51 +107,187 @@ def today():
     return date.today().isoformat()
 
 
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def new_uid():
+    return uuid.uuid4().hex[:16]
+
+
+def _rec_hash(r):
+    return json.dumps({k: v for k, v in r.items() if k not in ("mtime", "remaining_g")}, sort_keys=True, ensure_ascii=False)
+
+
+def merge_docs(a, b):
+    """Führt zwei Datenstände zusammen (PC + Handy). Pro Spule / Verlaufseintrag gewinnt die neuere Änderung,
+    Löschungen werden beachtet. Muss exakt der Logik in docs/app.js entsprechen."""
+    if not b:
+        return copy.deepcopy(a)
+    if not a:
+        return copy.deepcopy(b)
+    deleted = dict(a.get("deleted", {}))
+    for k, v in b.get("deleted", {}).items():
+        deleted[k] = max(deleted.get(k, 0), v)
+
+    def merge_list(la, lb):
+        m = {}
+        for r in list(la) + list(lb):
+            u = r.get("uid")
+            if u and (u not in m or r.get("mtime", 0) > m[u].get("mtime", 0)):
+                m[u] = r
+        return [copy.deepcopy(r) for u, r in m.items() if deleted.get(u, 0) < r.get("mtime", 0)]
+
+    spools = merge_list(a.get("spools", []), b.get("spools", []))
+    history = merge_list(a.get("history", []), b.get("history", []))
+    newer = a if a.get("extra_mtime", 0) >= b.get("extra_mtime", 0) else b
+    # doppelte Spulen-Nummern (auf zwei Geräten gleichzeitig angelegt) eindeutig machen
+    spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
+    used, top_id = set(), max([r.get("id", 0) for r in spools], default=0)
+    for r in spools:
+        if r.get("id") in used:
+            top_id += 1
+            r["id"] = top_id
+            for h in history:
+                if h.get("spool_uid") == r["uid"]:
+                    h["spool_id"] = top_id
+        used.add(r.get("id"))
+    spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
+    history.sort(key=lambda h: (-h.get("t", 0), h.get("uid", "")))
+    return {"v": 1, "spools": spools, "history": history, "deleted": deleted,
+            "memory": copy.deepcopy(newer.get("memory", {})), "custom_brands": list(newer.get("custom_brands", [])),
+            "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
+            "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
+
+
+def recompute_rest(spools, history):
+    """Restmenge = Stand beim letzten Wiegen/Anlegen minus alle Drucke danach (so geht beim Sync nichts verloren)."""
+    for s in spools:
+        used = sum(h.get("grams", 0) for h in history
+                   if h.get("spool_uid") == s.get("uid") and h.get("t", 0) > s.get("base_time", 0))
+        s["remaining_g"] = max(s.get("base_g", 0) - used, 0)
+
+
 class Store:
     def __init__(self, path):
         self.path = path
         self.spools, self.history, self.handled = [], [], []
+        self.deleted, self.extra_mtime = {}, 0
         self.settings = dict(DEFAULT_SETTINGS)
         self.next_id = 1
+        self._snap, self._snap_extra = {}, ""
         self.load()
 
     def load(self):
-        if not os.path.exists(self.path):
-            return
-        try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            self.spools = d.get("spools", [])
-            self.history = d.get("history", [])
-            self.handled = d.get("handled_files", [])
-            self.settings.update(d.get("settings", {}))
-            self.next_id = d.get("next_id", max([s["id"] for s in self.spools], default=0) + 1)
-            for s in self.spools:                       # ältere Daten ergänzen
-                s.setdefault("location", "")
-                s.setdefault("dried", "")
-                s.setdefault("sealed", False)
-                s.setdefault("opened", "")
-            if "memory" not in self.settings:          # Gedächtnis einmalig aus vorhandenen Spulen aufbauen
-                self.settings["memory"] = {}
-                for s in self.spools:
-                    remember(self, s)
-                s.setdefault("added", today())
-        except Exception as e:
-            messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                self.spools = d.get("spools", [])
+                self.history = d.get("history", [])
+                self.handled = d.get("handled_files", [])
+                self.deleted = d.get("deleted", {})
+                self.extra_mtime = d.get("extra_mtime", 0)
+                self.settings.update(d.get("settings", {}))
+                self.next_id = d.get("next_id", max([s["id"] for s in self.spools], default=0) + 1)
+            except Exception as e:
+                messagebox.showerror(APP_NAME, f"Daten konnten nicht geladen werden:\n{e}")
+        t = now_ms()
+        for s in self.spools:                       # ältere Daten ergänzen
+            s.setdefault("location", "")
+            s.setdefault("dried", "")
+            s.setdefault("sealed", False)
+            s.setdefault("opened", "")
+            s.setdefault("added", today())
+            s.setdefault("uid", new_uid())
+            s.setdefault("mtime", t)
+            if "base_g" not in s:
+                s["base_g"], s["base_time"] = s.get("remaining_g", 0), t
+        by_id = {s["id"]: s["uid"] for s in self.spools}
+        for h in self.history:
+            h.setdefault("uid", new_uid())
+            h.setdefault("mtime", t)
+            if "t" not in h:
+                try:
+                    h["t"] = int(datetime.strptime(h.get("date", ""), "%Y-%m-%d %H:%M").timestamp() * 1000)
+                except ValueError:
+                    h["t"] = 0
+                h["t"] = min(h["t"], t - 1)          # alte Einträge zählen nicht doppelt
+            h.setdefault("spool_uid", by_id.get(h.get("spool_id"), ""))
+        if "memory" not in self.settings:          # Gedächtnis einmalig aus vorhandenen Spulen aufbauen
+            self.settings["memory"] = {}
+            for s in self.spools:
+                remember(self, s)
+        self.recompute()
+        self.snapshot()
+
+    # --- Änderungen erkennen (für den Sync)
+    def _extra(self):
+        return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", [])], sort_keys=True)
+
+    def snapshot(self):
+        self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history}
+        self._snap_extra = self._extra()
+
+    def stamp(self):
+        t, seen = now_ms(), set()
+        for r in self.spools + self.history:
+            r.setdefault("uid", new_uid())
+            seen.add(r["uid"])
+            if self._snap.get(r["uid"]) != _rec_hash(r):
+                r["mtime"] = t
+        for u in self._snap:
+            if u not in seen:
+                self.deleted[u] = t
+        if self._extra() != self._snap_extra:
+            self.extra_mtime = t
+        self.snapshot()
+
+    def recompute(self):
+        recompute_rest(self.spools, self.history)
+
+    def set_rest(self, s, grams):
+        s["base_g"], s["base_time"], s["remaining_g"] = grams, now_ms(), grams
 
     def save(self):
+        self.recompute()
+        self.stamp()
+        self.write()
+
+    def write(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"spools": self.spools, "history": self.history, "handled_files": self.handled[-500:],
+                       "deleted": self.deleted, "extra_mtime": self.extra_mtime,
                        "settings": self.settings, "next_id": self.next_id}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
+
+    # --- Sync-Dokument
+    def doc(self):
+        return copy.deepcopy({"v": 1, "spools": self.spools, "history": self.history, "deleted": self.deleted,
+                              "memory": self.settings.get("memory", {}),
+                              "custom_brands": self.settings.get("custom_brands", []),
+                              "extra_mtime": self.extra_mtime, "next_id": self.next_id})
+
+    def apply_doc(self, d):
+        self.spools, self.history = d["spools"], d["history"]
+        self.deleted, self.extra_mtime = d.get("deleted", {}), d.get("extra_mtime", 0)
+        self.settings["memory"] = d.get("memory", {})
+        self.settings["custom_brands"] = d.get("custom_brands", [])
+        self.next_id = d.get("next_id", self.next_id)
+        self.recompute()
+        self.snapshot()
+        self.write()
 
     def get(self, sid):
         return next((s for s in self.spools if s["id"] == sid), None)
 
+    def by_uid(self, uid):
+        return next((s for s in self.spools if s.get("uid") == uid), None)
+
     def new_id(self):
-        i = self.next_id
-        self.next_id += 1
+        i = max(self.next_id, max([s["id"] for s in self.spools], default=0) + 1)
+        self.next_id = i + 1
         return i
 
     def locations(self):
@@ -404,6 +548,70 @@ def run_import(argv):
                 f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {argv!r}  {e}\n")
         except Exception:
             pass
+
+
+# ----------------------------------------------------------------- Cloud (Supabase)
+class Cloud:
+    """Minimaler Supabase-Client: Anmeldung per E-Mail/Passwort, ein Datensatz pro Benutzer."""
+
+    def __init__(self, settings):
+        self.st = settings
+
+    def _req(self, method, path, body=None, auth=True, headers=None):
+        url = self.st["sb_url"].rstrip("/") + path
+        h = {"apikey": self.st["sb_key"], "Content-Type": "application/json"}
+        if auth:
+            h["Authorization"] = "Bearer " + self.st["sb_access"]
+        h.update(headers or {})
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            try:
+                j = json.loads(e.read())
+                msg = j.get("msg") or j.get("message") or j.get("error_description")
+            except Exception:
+                msg = None
+            if e.code in (400, 401) and path.startswith("/auth"):
+                raise RuntimeError("E-Mail oder Passwort falsch – oder E-Mail noch nicht bestätigt.")
+            raise RuntimeError(f"Cloud-Fehler {e.code}" + (f": {msg}" if msg else ""))
+
+    def _take(self, r):
+        self.st["sb_access"] = r["access_token"]
+        self.st["sb_refresh"] = r["refresh_token"]
+        self.st["sb_exp"] = int(time.time()) + int(r.get("expires_in", 3600))
+        self.st["sb_uid"] = r.get("user", {}).get("id", self.st.get("sb_uid", ""))
+
+    def login(self, email, password):
+        self._take(self._req("POST", "/auth/v1/token?grant_type=password",
+                             {"email": email, "password": password}, auth=False))
+        self.st["sb_email"] = email
+
+    def ensure(self):
+        if not self.st.get("sb_refresh"):
+            raise RuntimeError("Nicht angemeldet.")
+        if time.time() > self.st.get("sb_exp", 0) - 60:
+            self._take(self._req("POST", "/auth/v1/token?grant_type=refresh_token",
+                                 {"refresh_token": self.st["sb_refresh"]}, auth=False))
+
+    def pull(self):
+        self.ensure()
+        rows = self._req("GET", "/rest/v1/filament_sync?select=data")
+        return rows[0]["data"] if rows else None
+
+    def push(self, doc):
+        self.ensure()
+        self._req("POST", "/rest/v1/filament_sync?on_conflict=user_id",
+                  {"user_id": self.st["sb_uid"], "data": doc},
+                  headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+
+def handy_link(settings):
+    return (PAGES_URL + "#u=" + urllib.parse.quote(settings.get("sb_url", ""), safe="") +
+            "&k=" + urllib.parse.quote(settings.get("sb_key", ""), safe=""))
 
 
 # ----------------------------------------------------------------- Home Assistant
@@ -872,6 +1080,8 @@ class App(tk.Tk):
         self.minsize(900, 560)
         self.store = Store(DATA_FILE)
         self.swatches = {}
+        self._mainq = queue.Queue()          # Ergebnisse aus Hintergrund-Threads → Oberfläche
+        self.after(150, self._drain)
         self.set_icon()
         self.apply_theme(initial=True)
 
@@ -893,6 +1103,7 @@ class App(tk.Tk):
             self.after(800, self.sync_ha)
         if st.get("start_warning"):
             self.after(600, self.start_warning)
+        self.schedule_sync(1200)
         self.watch_seen, self.watch_sizes, self.watch_queue = None, {}, []
         self.inbox_queued, self.recent_prints = set(), {}
         self.after(1500, self.watch_tick)
@@ -972,6 +1183,22 @@ class App(tk.Tk):
             if hasattr(self, "s_brands"):
                 self.s_brands.configure(bg=p["field"], fg=p["ink"], insertbackground=p["ink"])
 
+    def call_main(self, fn, *args):
+        """Thread-sicher: fn wird im Haupt-Thread ausgeführt."""
+        self._mainq.put((fn, args))
+
+    def _drain(self):
+        try:
+            while True:
+                fn, args = self._mainq.get_nowait()
+                try:
+                    fn(*args)
+                except Exception as e:
+                    self.set_status(f"Fehler: {e}")
+        except queue.Empty:
+            pass
+        self.after(150, self._drain)
+
     def set_status(self, text):
         self.status.config(text=text)
 
@@ -980,6 +1207,72 @@ class App(tk.Tk):
         self.refresh()
         if self.store.settings.get("ha_auto_sync"):
             self.sync_ha()
+        self.schedule_sync(1500)
+
+    # ---------- Cloud-Sync
+    def schedule_sync(self, ms=1500):
+        st = self.store.settings
+        if not (st.get("sync_enabled") and st.get("sb_refresh")):
+            return
+        if getattr(self, "_sync_job", None):
+            self.after_cancel(self._sync_job)
+        self._sync_job = self.after(ms, self.sync_now)
+
+    def sync_now(self, manual=False):
+        self._sync_job = None
+        st = self.store.settings
+        if not st.get("sb_refresh"):
+            if manual:
+                messagebox.showinfo(APP_NAME, "Bitte zuerst unter Einstellungen bei der Cloud anmelden.")
+            return
+        if getattr(self, "_syncing", False):
+            self.schedule_sync(3000)
+            return
+        self._syncing = True
+        local = self.store.doc()
+        cloud = Cloud(dict(st))
+
+        def run():
+            try:
+                remote = cloud.pull()
+                merged = merge_docs(local, remote)
+                if remote is None or json.dumps(merged, sort_keys=True) != json.dumps(remote, sort_keys=True):
+                    cloud.push(merged)
+                self.call_main(self._sync_done, merged, cloud.st, None)
+            except Exception as e:
+                self.call_main(self._sync_done, None, cloud.st, e)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _sync_done(self, merged, cst, err):
+        self._syncing = False
+        st = self.store.settings
+        for k in ("sb_access", "sb_refresh", "sb_exp", "sb_uid"):
+            st[k] = cst.get(k, st.get(k))
+        if err:
+            self.set_sync_status(f"✗ Sync fehlgeschlagen: {err}")
+        else:
+            current = self.store.doc()
+            final = merge_docs(current, merged)       # Änderungen während des Syncs behalten
+            before = json.dumps(current, sort_keys=True)
+            self.store.apply_doc(final)
+            if json.dumps(final, sort_keys=True) != before:
+                self.refresh()
+                if st.get("ha_auto_sync"):
+                    self.sync_ha()
+            if json.dumps(final, sort_keys=True) != json.dumps(merged, sort_keys=True):
+                self.schedule_sync(1000)
+            self.set_sync_status(f"✓ Synchronisiert um {datetime.now():%H:%M:%S}")
+        self.store.write()
+        if st.get("sync_enabled"):
+            if getattr(self, "_poll_job", None):
+                self.after_cancel(self._poll_job)
+            self._poll_job = self.after(30000, self.sync_now)
+
+    def set_sync_status(self, text):
+        if hasattr(self, "lbl_sync"):
+            self.lbl_sync.config(text=text)
+        self.set_status(text)
 
     def swatch(self, color):
         if color not in self.swatches:
@@ -1102,7 +1395,9 @@ class App(tk.Tk):
     def add_spool(self):
         r = SpoolDialog(self).show()
         if r:
-            r.update(id=self.store.new_id(), added=today())
+            rest = r.pop("remaining_g")
+            r.update(id=self.store.new_id(), added=today(), uid=new_uid())
+            self.store.set_rest(r, rest)
             self.store.spools.append(r)
             remember(self.store, r)
             self.persist()
@@ -1116,7 +1411,10 @@ class App(tk.Tk):
                 if s.get("sealed") and not r["sealed"]:
                     r["opened"] = today()
                 changed = any(s.get(k) != r.get(k) for k in ("brand", "material", "price", "location", "color_name", "color"))
+                rest = r.pop("remaining_g")
                 s.update(r)
+                if abs(rest - s.get("remaining_g", 0)) > 0.05:
+                    self.store.set_rest(s, rest)
                 if changed:
                     remember(self.store, s)
                 self.persist()
@@ -1124,8 +1422,9 @@ class App(tk.Tk):
     def dup_spool(self):
         s = self.selected()
         if s:
-            c = dict(s, id=self.store.new_id(), remaining_g=s["net_g"], added=today(), dried="", location="",
-                     sealed=True, opened="")
+            c = dict(s, id=self.store.new_id(), added=today(), dried="", location="", sealed=True, opened="",
+                     uid=new_uid())
+            self.store.set_rest(c, s["net_g"])
             self.store.spools.append(c)
             remember(self.store, c)
             self.persist()
@@ -1162,12 +1461,12 @@ class App(tk.Tk):
 
     def book(self, r):
         s = r.pop("spool")
-        s["remaining_g"] = max(s["remaining_g"] - r["grams"], 0)
         if s.get("sealed"):
             s["sealed"], s["opened"] = False, today()
-        r.update(spool_id=s["id"], spool=spool_label(s), material=s.get("material", ""),
-                 date=datetime.now().strftime("%Y-%m-%d %H:%M"))
+        r.update(spool_id=s["id"], spool_uid=s["uid"], spool=spool_label(s), material=s.get("material", ""),
+                 date=datetime.now().strftime("%Y-%m-%d %H:%M"), t=now_ms(), uid=new_uid())
         self.store.history.insert(0, r)
+        self.store.recompute()
         if r.get("file"):
             self.store.handled.append(os.path.normcase(r["file"]))
         self.persist()
@@ -1204,7 +1503,8 @@ class App(tk.Tk):
         if s:
             r = WeighDialog(self, s).show()
             if r:
-                s.update(r)
+                s["empty_g"] = r["empty_g"]
+                self.store.set_rest(s, r["remaining_g"])
                 self.persist()
                 self.set_status(f"{spool_label(s)}: Rest auf {fmt_g(s['remaining_g'])} gesetzt.")
 
@@ -1337,10 +1637,7 @@ class App(tk.Tk):
         h = self.store.history[int(sel[0])]
         if not messagebox.askyesno(APP_NAME, f"„{h['name']}“ löschen und {fmt_g(h['grams'])} zurückbuchen?"):
             return
-        s = self.store.get(h.get("spool_id"))
-        if s:
-            s["remaining_g"] += h["grams"]
-        self.store.history.remove(h)
+        self.store.history.remove(h)       # Restmenge wird automatisch neu berechnet
         self.persist()
 
     # ---------- Tab: Statistik
@@ -1638,6 +1935,36 @@ class App(tk.Tk):
         note("Danach fragt der Filament-Manager bei jedem Druck nach, auf welche Spule gebucht wird.\n"
              "Ist das Programm gerade zu, kommen die Abfragen beim nächsten Start.")
 
+        head("Handy & Cloud-Sync (Supabase)")
+        note("Einmalig einrichten – Schritt-für-Schritt-Anleitung im README auf GitHub.")
+        entry("Supabase-URL", "sb_url", 44)
+        entry("Anon- / Publishable-Key", "sb_key", 44)
+        entry("E-Mail", "sb_email", 44)
+        ttk.Label(f, text="Passwort").grid(row=r[0], column=0, sticky="w", pady=4)
+        self.sb_pw = tk.StringVar()
+        ttk.Entry(f, textvariable=self.sb_pw, width=44, show="•").grid(row=r[0], column=1, sticky="w")
+        r[0] += 1
+        cb2 = ttk.Frame(f)
+        cb2.grid(row=r[0], column=1, sticky="w", pady=(6, 0))
+        ttk.Button(cb2, text="Anmelden", style="Accent.TButton", command=self.cloud_login).pack(side="left")
+        ttk.Button(cb2, text="Jetzt synchronisieren", command=lambda: self.sync_now(manual=True)).pack(side="left", padx=6)
+        ttk.Button(cb2, text="Abmelden", command=self.cloud_logout).pack(side="left")
+        r[0] += 1
+        self.lbl_sync = ttk.Label(f, text=("Angemeldet als " + s["sb_email"]) if s.get("sb_refresh") else "Nicht angemeldet",
+                                  style="Muted.TLabel")
+        self.lbl_sync.grid(row=r[0], column=1, sticky="w", pady=(4, 0))
+        r[0] += 1
+        check("Automatisch synchronisieren (nach jeder Änderung und alle 30 Sekunden)", "sync_enabled")
+        ttk.Label(f, text="Handy-Link").grid(row=r[0], column=0, sticky="w", pady=4)
+        hf = ttk.Frame(f)
+        hf.grid(row=r[0], column=1, sticky="w")
+        self.link_var = tk.StringVar(value=handy_link(s))
+        ttk.Entry(hf, textvariable=self.link_var, width=44, state="readonly").pack(side="left")
+        ttk.Button(hf, text="Link kopieren", command=self.copy_link).pack(side="left", padx=6)
+        r[0] += 1
+        note("Den Link an dich selbst schicken (z. B. per WhatsApp/Mail), am Handy öffnen, mit derselben\n"
+             "E-Mail + Passwort anmelden und im Browser-Menü „Zum Startbildschirm hinzufügen“ wählen.")
+
         head("Home Assistant")
         entry("Adresse", "ha_url", 44)
         entry("Long-Lived Access Token", "ha_token", 44)
@@ -1649,6 +1976,53 @@ class App(tk.Tk):
         bf.grid(row=r[0], column=1, sticky="w", pady=(16, 0))
         ttk.Button(bf, text="Speichern", style="Accent.TButton", command=self.save_settings).pack(side="left")
         ttk.Button(bf, text="Jetzt an Home Assistant senden", command=lambda: (self.save_settings(), self.sync_ha())).pack(side="left", padx=8)
+
+    def cloud_login(self):
+        self.save_settings()
+        st = self.store.settings
+        if not (st.get("sb_url") and st.get("sb_key") and st.get("sb_email") and self.sb_pw.get()):
+            messagebox.showinfo(APP_NAME, "Bitte Supabase-URL, Anon-Key, E-Mail und Passwort eintragen.")
+            return
+        self.set_sync_status("Melde an …")
+        cloud, pw = Cloud(dict(st)), self.sb_pw.get()
+
+        def run():
+            try:
+                cloud.login(st["sb_email"], pw)
+                self.call_main(done, cloud.st, None)
+            except Exception as e:
+                self.call_main(done, None, e)
+
+        def done(cst, err):
+            if err:
+                self.set_sync_status(f"✗ Anmeldung fehlgeschlagen: {err}")
+                messagebox.showerror(APP_NAME, f"Anmeldung fehlgeschlagen:\n{err}")
+                return
+            for k in ("sb_access", "sb_refresh", "sb_exp", "sb_uid", "sb_email"):
+                st[k] = cst[k]
+            st["sync_enabled"] = True
+            self.s_vars["sync_enabled"].set(True)
+            self.sb_pw.set("")
+            self.store.write()
+            self.set_sync_status(f"✓ Angemeldet als {st['sb_email']} – synchronisiere …")
+            self.sync_now()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def cloud_logout(self):
+        st = self.store.settings
+        for k in ("sb_access", "sb_refresh", "sb_uid"):
+            st[k] = ""
+        st["sync_enabled"] = False
+        self.s_vars["sync_enabled"].set(False)
+        self.store.write()
+        self.set_sync_status("Abgemeldet. Deine Daten bleiben auf diesem PC erhalten.")
+
+    def copy_link(self):
+        self.link_var.set(handy_link(self.store.settings))
+        self.clipboard_clear()
+        self.clipboard_append(self.link_var.get())
+        self.set_status("Handy-Link kopiert.")
 
     def copy_cmd(self):
         self.clipboard_clear()
@@ -1676,7 +2050,7 @@ class App(tk.Tk):
         for k, v in self.s_vars.items():
             if isinstance(v, tk.BooleanVar):
                 s[k] = v.get()
-            elif k in ("ha_url", "ha_token", "watch_folder"):
+            elif k in ("ha_url", "ha_token", "watch_folder", "sb_url", "sb_key", "sb_email"):
                 s[k] = v.get().strip()
             else:
                 n = num(v.get())
@@ -1686,6 +2060,9 @@ class App(tk.Tk):
         theme_changed = self.s_theme.get() != s.get("theme")
         s["theme"] = self.s_theme.get()
         self.store.save()
+        if hasattr(self, "link_var"):
+            self.link_var.set(handy_link(s))
+        self.schedule_sync(500)
         if theme_changed:
             self.apply_theme()
         self.refresh()
@@ -1694,7 +2071,7 @@ class App(tk.Tk):
     def sync_ha(self):
         self.set_status("Sende an Home Assistant …")
         ha_push(self.store.settings, list(self.store.spools),
-                lambda ok, msg: self.after(0, self.set_status, ("✓ " if ok else "✗ ") + msg))
+                lambda ok, msg: self.call_main(self.set_status, ("✓ " if ok else "✗ ") + msg))
 
     # ---------- Anzeige aktualisieren
     def refresh(self):

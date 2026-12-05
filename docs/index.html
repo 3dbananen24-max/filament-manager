@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d2b4f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Filament">
+<title>Filament-Manager</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+/* druck.ente: Marine-Blau aus dem Logo-Ring, Enten-Gelb als Akzent, Filament-Orange für Aktionen */
+:root{color-scheme:light dark;
+  --navy:#1d2b4f;--duck:#f5b400;--orange:#ee7d1f;--orange2:#d96a0e;
+  --bg:light-dark(#f6f4ee,#12151c);--card:light-dark(#fff,#1c212b);--ink:light-dark(#1b2130,#e9ecf1);
+  --muted:light-dark(#6b7280,#9aa3b2);--line:light-dark(#e6e2d8,#2b3240);--field:light-dark(#fff,#232937);
+  --low:light-dark(#fde8e1,#4a2620);--warn:light-dark(#b45309,#f5b14c);--ok:light-dark(#15803d,#4ade80)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{background:var(--navy);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 18px;display:flex;gap:12px;align-items:center;position:relative;overflow:hidden}
+header::after{content:"";position:absolute;right:-40px;bottom:-60px;width:180px;height:180px;border-radius:50%;border:14px solid rgba(245,180,0,.18)}
+header img{width:56px;height:56px;border-radius:50%;background:#fff;object-fit:contain;flex:none}
+header h1{margin:0;font-size:24px;line-height:1.1}
+header .sub{font-size:13px;opacity:.8}
+#sync{margin-left:auto;font-size:12px;padding:6px 10px;border-radius:99px;background:rgba(255,255,255,.12);border:0;color:#fff;white-space:nowrap;flex:none;z-index:1}
+
+main{max-width:720px;margin:0 auto;padding:14px}
+.view{display:none}.view.on{display:block}
+.toolbar{display:flex;gap:8px;margin-bottom:10px}
+.toolbar input{flex:1;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--field)}
+.chips{display:flex;gap:6px;overflow-x:auto;margin:0 -14px 12px;padding:0 14px;scrollbar-width:none}
+.chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 13px;font-size:14px}
+.chip.on{background:var(--navy);border-color:var(--navy);color:#fff}
+
+.spool{display:grid;grid-template-columns:44px 1fr auto;gap:4px 12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-bottom:8px;width:100%;text-align:left}
+.spool.low{background:var(--low)}
+.spool.empty{opacity:.55}
+.dot{width:40px;height:40px;border-radius:50%;border:3px solid var(--line);grid-row:span 2;box-shadow:inset 0 0 0 6px rgba(0,0,0,.08)}
+.spool .t{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spool .g{font-weight:700;text-align:right;white-space:nowrap}
+.spool .m{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:6px;border-radius:9px;background:var(--line);overflow:hidden;grid-column:2/4}
+.bar i{display:block;height:100%;background:var(--orange);border-radius:9px}
+.badge{display:inline-block;font-size:11px;font-weight:650;padding:1px 7px;border-radius:99px;margin-left:4px;vertical-align:1px}
+.b-seal{background:light-dark(#e7ecf7,#26314d);color:light-dark(#1d2b4f,#c7d3f0)}
+.b-dry{background:light-dark(#fff3dc,#3d2f12);color:var(--warn)}
+.sealed .t{font-style:italic}
+.emptyhint{text-align:center;color:var(--muted);padding:40px 10px}
+.emptyhint img{width:120px;opacity:.35;display:block;margin:0 auto 12px}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.card h2{margin:0 0 10px;font-size:18px}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.kpi b{display:block;font-size:22px}.kpi span{font-size:13px;color:var(--muted)}
+.hist{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.hist:last-child{border-bottom:0}
+.hist .x{margin-left:auto;text-align:right;white-space:nowrap}
+.hist small{color:var(--muted)}
+.mbar{display:flex;align-items:flex-end;gap:4px;height:120px;margin-top:6px}
+.mbar div{flex:1;background:var(--orange);border-radius:4px 4px 0 0;min-height:2px}
+.mlab{display:flex;gap:4px;font-size:11px;color:var(--muted)}.mlab span{flex:1;text-align:center}
+
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{flex:1;border:0;background:none;padding:10px 0 12px;font-size:12px;color:var(--muted)}
+nav button svg{display:block;margin:0 auto 2px;width:24px;height:24px}
+nav button.on{color:var(--orange)}
+.fab{position:fixed;right:18px;bottom:calc(86px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;border:0;background:var(--orange);color:#fff;font-size:32px;line-height:1;box-shadow:0 6px 18px rgba(0,0,0,.25);z-index:5}
+
+.sheet-bg{position:fixed;inset:0;background:rgba(10,14,24,.45);display:none;z-index:10}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-height:92vh;overflow:auto;background:var(--card);border-radius:20px 20px 0 0;padding:18px 16px calc(20px + env(safe-area-inset-bottom));z-index:11;transform:translateY(105%);transition:transform .22s ease;max-width:720px;margin:0 auto}
+.sheet.on{transform:none}
+.sheet h3{margin:0 0 4px;font-size:20px}
+.sheet .grab{width:42px;height:5px;border-radius:9px;background:var(--line);margin:-6px auto 12px}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:14px}
+.btn{border:1px solid var(--line);background:var(--field);border-radius:12px;padding:12px;font-weight:600;min-height:46px}
+.btn.pri{background:var(--orange);border-color:var(--orange);color:#fff}
+.btn.del{color:#dc2626}
+.btn.wide{grid-column:1/-1}
+label.f{display:block;margin:10px 0 0;font-size:14px;color:var(--muted)}
+label.f input,label.f select{display:block;width:100%;margin-top:4px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.check{display:flex;gap:10px;align-items:center;margin-top:14px}
+.check input{width:22px;height:22px}
+.info{margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--bg);font-size:14px}
+input[type=color]{height:46px;padding:4px!important}
+
+#login{max-width:420px;margin:0 auto;padding:24px 18px}
+#login img{width:130px;display:block;margin:10px auto 6px}
+#login h1{text-align:center;font-size:24px;margin:0 0 4px}
+#login p{text-align:center;color:var(--muted);margin:0 0 10px}
+.err{color:#dc2626;font-size:14px;margin-top:10px}
+#toast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;max-width:90vw}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+
+<div id="login" hidden>
+  <img src="logo.png" alt="druck.ente">
+  <h1>Filament-Manager</h1>
+  <p>Melde dich mit demselben Konto an wie im PC-Programm.</p>
+  <form id="loginForm">
+    <div id="cfgFields">
+      <label class="f">Supabase-URL<input id="lUrl" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
+      <label class="f">Anon-Key<input id="lKey" autocomplete="off"></label>
+    </div>
+    <label class="f">E-Mail<input id="lMail" type="email" autocomplete="username" required></label>
+    <label class="f">Passwort<input id="lPw" type="password" autocomplete="current-password" required></label>
+    <button class="btn pri wide" style="width:100%;margin-top:16px">Anmelden</button>
+    <div class="err" id="lErr"></div>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <img src="logo.png" alt="">
+    <div><h1 id="hTotal">–</h1><div class="sub" id="hSub"></div></div>
+    <button id="sync" type="button">…</button>
+  </header>
+
+  <main>
+    <section class="view on" id="v-lager">
+      <div class="toolbar"><input id="q" type="search" placeholder="Suchen: Farbe, Marke, Ort …"></div>
+      <div class="chips" id="chips"></div>
+      <div id="list"></div>
+    </section>
+
+    <section class="view" id="v-verlauf">
+      <div class="card"><h2 id="histHead">Verlauf</h2><div id="hist"></div></div>
+    </section>
+
+    <section class="view" id="v-stat">
+      <div class="kpis" id="kpis"></div>
+      <div class="card"><h2>Verbrauch pro Monat</h2><div class="mbar" id="mbar"></div><div class="mlab" id="mlab"></div></div>
+      <div class="card"><h2>Nach Material</h2><div id="mats"></div></div>
+    </section>
+
+    <section class="view" id="v-mehr">
+      <div class="card">
+        <h2>Konto & Sync</h2>
+        <div id="acct" class="m"></div>
+        <div class="acts"><button class="btn" id="bSync">Jetzt synchronisieren</button><button class="btn del" id="bLogout">Abmelden</button></div>
+      </div>
+      <div class="card">
+        <h2>Kosten (nur dieses Handy)</h2>
+        <div class="row2">
+          <label class="f">Drucker-Leistung (W)<input id="sW" inputmode="decimal"></label>
+          <label class="f">Strompreis (€/kWh)<input id="sKwh" inputmode="decimal"></label>
+        </div>
+        <label class="f">Warnung unter (g)<input id="sLow" inputmode="numeric"></label>
+      </div>
+      <div class="card"><h2>Zum Startbildschirm</h2><div class="m">Android (Chrome): Menü ⋮ → „Zum Startbildschirm hinzufügen“ bzw. „App installieren“.<br>iPhone (Safari): Teilen-Symbol → „Zum Home-Bildschirm“.</div></div>
+    </section>
+  </main>
+
+  <button class="fab" id="fab" aria-label="Neue Spule">+</button>
+
+  <nav>
+    <button class="on" data-v="lager"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>Lager</button>
+    <button data-v="verlauf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Verlauf</button>
+    <button data-v="stat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Statistik</button>
+    <button data-v="mehr"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>Mehr</button>
+  </nav>
+</div>
+
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet"></div>
+<div id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

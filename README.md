@@ -4,6 +4,10 @@
 
 Windows-Programm für 3D-Druck-Filament: Spulen-Lager, Verbrauch direkt aus Slicer-Dateien, Trocknungs-Erinnerung, Kostenrechner, Statistik und Sync nach Home Assistant.
 
+## Handy-App
+
+**https://3dbananen24-max.github.io/filament-manager/** – läuft im Handy-Browser, lässt sich auf den Startbildschirm legen und synchronisiert über die Cloud mit dem PC-Programm (Einrichtung siehe unten).
+
 ## Download
 
 **[Neueste Filament-Manager.exe herunterladen](../../releases/latest)** – einfach starten, Python wird nicht benötigt.
@@ -13,6 +17,8 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 > Windows zeigt beim ersten Start evtl. „Der Computer wurde durch Windows geschützt“, weil die EXE nicht signiert ist. Dann auf **Weitere Informationen → Trotzdem ausführen** klicken.
 
 ## Funktionen
+
+- **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Verlauf, Statistik)
 
 - **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
 - **Merkt sich, was du oft benutzt** – neue Spulen werden mit deiner häufigsten Marke, Material, Preis, Leerspulengewicht und Lagerort vorbelegt; beim Markenwechsel passt sich der Preis an; Farbnamen bekommen automatisch ihre Farbe; Oft benutztes steht oben in den Listen
@@ -29,6 +35,21 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 - **Kostenrechner** mit Strom, Aufschlag für Fehldrucke und Stückzahl
 - **Hell / Dunkel** mit druck.ente-Logo im Kopf und als Wasserzeichen in der Spulenliste
 - **Home Assistant**: `sensor.filament_gesamt` und `sensor.filament_spule_<Nr>` (Gramm)
+
+## Handy & Cloud-Sync einrichten (einmalig, ca. 10 Minuten)
+
+PC und Handy teilen sich die Daten über ein **kostenloses Supabase-Konto**. Nur du kannst deine Daten sehen.
+
+1. **Konto anlegen:** auf [supabase.com](https://supabase.com) → *Start your project* → mit GitHub anmelden.
+2. **Projekt erstellen:** *New project* → Name z. B. `filament`, beliebiges Datenbank-Passwort, Region **Frankfurt (eu-central-1)** → *Create*. Ca. 2 Minuten warten.
+3. **Tabelle anlegen:** links *SQL Editor* → den Inhalt von [`supabase_setup.sql`](supabase_setup.sql) einfügen → *Run*.
+4. **Deinen Benutzer anlegen:** links *Authentication* → *Users* → *Add user* → *Create new user* → E-Mail + Passwort eingeben, **Auto Confirm User** anhaken → *Create*.
+5. **Fremde aussperren (empfohlen):** *Authentication* → *Sign In / Providers* → **Allow new users to sign up** ausschalten → *Save*.
+6. **Zugangsdaten kopieren:** *Project Settings* (Zahnrad) → *Data API* bzw. *API Keys*: die **Project URL** und den **anon public**- bzw. **publishable**-Key.
+7. **PC-Programm:** *Einstellungen → Handy & Cloud-Sync* → URL, Key, E-Mail, Passwort eintragen → **Anmelden**. Deine Spulen werden hochgeladen.
+8. **Handy:** im PC-Programm **Link kopieren**, an dich selbst schicken, am Handy öffnen, mit derselben E-Mail + Passwort anmelden → Browser-Menü → **Zum Startbildschirm hinzufügen**.
+
+Ab dann synchronisieren PC und Handy automatisch (PC alle 30 s und nach jeder Änderung, Handy beim Öffnen und alle 20 s). Offline gebuchte Drucke werden nachgereicht – gleichzeitige Buchungen auf PC und Handy gehen nicht verloren, weil die Restmenge aus dem Verlauf berechnet wird.
 
 ## Jeden Druck automatisch erfassen (auch per WLAN)
 
