@@ -33,9 +33,10 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 from ente import Duck, OUTFITS, unlocked_outfits
 import modelle
+import muster
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.6"
+APP_VERSION = "4.7"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -84,6 +85,8 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.7": ["Musterplättchen: pro Spule eine kleine Farbprobe als STL – mit Name, Material, Temperatur und einer Treppe, die zeigt, wie durchscheinend die Farbe ist",
+            "Zu finden über den Knopf „Musterplättchen“ im Lager oder per Rechtsklick auf eine Spule"],
     "4.6": ["Die Ente spricht jetzt langsamer – Tempo einstellbar unter Einstellungen → Die Ente (Langsam, Normal, Schnell)"],
     "4.5": ["Neuer Reiter „Modelle“: deine STL-, 3MF- und OBJ-Dateien mit Vorschaubild bzw. kleiner 3D-Vorschau",
             "„Schon gedruckt“ mit Datum und Spule – wird auch automatisch erkannt, wenn ein Druck so heißt wie die Datei",
@@ -1777,6 +1780,7 @@ class App(tk.Tk):
         self.search.trace_add("write", lambda *_: self.refresh())
         ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="QR-Etiketten", command=self.qr_labels).pack(side="right", padx=(10, 0))
+        ttk.Button(top, text="Musterplättchen", command=self.make_swatches).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Import", command=self.import_csv).pack(side="right", padx=(10, 0))
         ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
         ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
@@ -3086,6 +3090,7 @@ class App(tk.Tk):
             m.add_command(label="Verlauf dieser Spule", command=lambda: self.show_spool_history(s))
             m.add_command(label="Im Regal zeigen", command=lambda: self.show_in_regal(s))
             m.add_command(label="QR-Etikett drucken", command=self.qr_labels)
+            m.add_command(label="Musterplättchen erstellen (STL)", command=self.make_swatches)
             m.add_command(label="Mindestbestand festlegen …", command=lambda: self.min_stock_dialog(s))
             m.add_command(label="Preisverlauf dieser Sorte", command=lambda: self.price_history(s))
             if s.get("shop_url"):
@@ -3173,6 +3178,30 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             f.write(page)
         webbrowser.open("file:///" + out.replace("\\", "/"))
         self.set_status(f"{len(spools)} QR-Etikett(en) im Browser geöffnet – dort mit Strg+P drucken.")
+
+    def make_swatches(self):
+        """Pro ausgewählter Spule (oder für alle) ein Musterplättchen als STL zum Drucken."""
+        sel = [self.store.get(int(i)) for i in self.tv.selection()]
+        spools = [s for s in sel if s]
+        if not spools:
+            if not self.store.spools:
+                return
+            if not messagebox.askyesno(APP_NAME, f"Keine Spule ausgewählt.\n\nFür alle {len(self.store.spools)} Spulen ein Musterplättchen erstellen?"):
+                return
+            spools = sorted(self.store.spools, key=lambda s: s["id"])
+        folder = os.path.join(app_dir(), "Musterplättchen")
+        try:
+            files = muster.make_swatches(spools, folder)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Musterplättchen konnten nicht erstellt werden:\n{e}")
+            return
+        self.open_folder(folder)
+        self.set_status(f"{len(files)} Musterplättchen (STL) erstellt – einfach in den Slicer ziehen und mit der passenden Spule drucken.")
+        if getattr(self, "duck", None):
+            try:
+                self.duck.say("Quak! Deine Musterplättchen liegen bereit. Druck sie mit der passenden Spule, dann siehst du die echte Farbe.", 8)
+            except Exception:
+                pass
 
     # ---------- Tab: Verlauf
     def build_history(self):
