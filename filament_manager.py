@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.11"
+APP_VERSION = "4.12"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -87,6 +87,8 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.12": ["Richtiger Installer: Filament-Manager-Setup.exe installiert das Programm fest auf dem PC, mit Startmenü- und Desktop-Verknüpfung und Eintrag zum Deinstallieren",
+             "Nach dem Installieren findet das Programm deine alten Daten (z. B. im Download-Ordner) von selbst"],
     "4.11": ["Deine Daten liegen jetzt fest in „Dokumente\\Filament-Manager“ – egal, wo die EXE liegt. Neu herunterladen oder verschieben macht die Spulen nicht mehr leer, und du bleibst angemeldet"],
     "4.10": ["Handy-App: zeigt jetzt unter „Mehr“ die Version an, und das Kallax-Regal lässt sich auch dort umstellen"],
     "4.9": ["Kallax-Regal kann jetzt auch hochkant stehen (3 breit × 4 hoch) – einstellbar unter Einstellungen, gilt auch in der Handy-App"],
@@ -155,6 +157,31 @@ def data_dir():
     return app_dir()                            # beim Entwickeln: neben dem Skript
 
 
+def find_old_data():
+    """Nach der Installation: alte filament_data.json suchen (Downloads, Desktop, Dokumente und deren
+    Unterordner) und die mit den meisten Spulen nehmen – bei Gleichstand die neueste."""
+    home = os.path.expanduser("~")
+    roots = [app_dir(), os.path.join(home, "Downloads"), os.path.join(home, "Desktop"), documents_dir()]
+    found = []
+    for root in roots:
+        dirs = [root]
+        try:
+            dirs += [os.path.join(root, x) for x in os.listdir(root) if os.path.isdir(os.path.join(root, x))]
+        except Exception:
+            pass
+        for d in dirs:
+            f = os.path.join(d, "filament_data.json")
+            if os.path.isfile(f) and os.path.normcase(d) != os.path.normcase(data_dir()):
+                try:
+                    with open(f, encoding="utf-8") as fh:
+                        n = len(json.load(fh).get("spools", []))
+                    found.append((n, os.path.getmtime(f), f))
+                except Exception:
+                    pass
+    found = [x for x in found if x[0] > 0]
+    return max(found)[2] if found else None
+
+
 def migrate_data():
     """Einmalig: Daten, die noch neben der EXE liegen, in den festen Ordner übernehmen."""
     import shutil
@@ -165,9 +192,11 @@ def migrate_data():
         os.makedirs(new_dir, exist_ok=True)
         new = os.path.join(new_dir, "filament_data.json")
         old = os.path.join(app_dir(), "filament_data.json")
+        if not os.path.exists(new) and not os.path.exists(old):
+            old = find_old_data() or old
         if not os.path.exists(new) and os.path.exists(old):
             shutil.copy2(old, new)
-            ob, nb = os.path.join(app_dir(), "Backups"), os.path.join(new_dir, "Backups")
+            ob, nb = os.path.join(os.path.dirname(old), "Backups"), os.path.join(new_dir, "Backups")
             if os.path.isdir(ob) and not os.path.exists(nb):
                 shutil.copytree(ob, nb)
     except Exception:
@@ -609,7 +638,9 @@ def check_update():
     m = re.search(r"(\d+(?:\.\d+)+)", d.get("name", ""))
     if not m:
         return None
-    url = next((a["browser_download_url"] for a in d.get("assets", []) if a.get("name", "").lower().endswith(".exe")), "")
+    assets = d.get("assets", [])
+    url = next((a["browser_download_url"] for a in assets if a.get("name", "").lower() == "filament-manager.exe"), "") or \
+        next((a["browser_download_url"] for a in assets if a.get("name", "").lower().endswith(".exe") and "setup" not in a.get("name", "").lower()), "")
     return m.group(1), url
 
 

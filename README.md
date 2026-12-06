@@ -10,9 +10,11 @@ Windows-Programm für 3D-Druck-Filament: Spulen-Lager, Verbrauch direkt aus Slic
 
 ## Download
 
-**[Neueste Filament-Manager.exe herunterladen](../../releases/latest)** – einfach starten, Python wird nicht benötigt.
+**[Filament-Manager-Setup.exe herunterladen](../../releases/latest/download/Filament-Manager-Setup.exe)** – installieren wie jedes andere Programm (Startmenü, Desktop-Verknüpfung, unter „Apps“ deinstallierbar). Python wird nicht benötigt. Updates kommen danach direkt im Programm.
 
-Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actions*).
+Ohne Installation geht auch die einzelne [Filament-Manager.exe](../../releases/latest/download/Filament-Manager.exe).
+
+Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actions*).
 
 > Windows zeigt beim ersten Start evtl. „Der Computer wurde durch Windows geschützt“, weil die EXE nicht signiert ist. Dann auf **Weitere Informationen → Trotzdem ausführen** klicken.
 

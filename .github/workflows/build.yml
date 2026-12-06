@@ -29,11 +29,21 @@ jobs:
         shell: bash
         run: echo "v=$(grep -m1 'APP_VERSION = ' filament_manager.py | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
+      - name: Installer bauen (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.v }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Als Download hochladen (Actions)
         uses: actions/upload-artifact@v4
         with:
           name: Filament-Manager
-          path: dist/Filament-Manager.exe
+          path: |
+            dist/Filament-Manager.exe
+            dist/Filament-Manager-Setup.exe
 
       - name: Release "neueste Version" aktualisieren
         shell: bash
@@ -41,11 +51,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest dist/Filament-Manager.exe filament.ico --clobber
+            gh release upload latest dist/Filament-Manager.exe dist/Filament-Manager-Setup.exe filament.ico --clobber
             gh release edit latest --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)"
           else
-            gh release create latest dist/Filament-Manager.exe filament.ico \
+            gh release create latest dist/Filament-Manager.exe dist/Filament-Manager-Setup.exe filament.ico \
               --title "Filament-Manager ${{ steps.ver.outputs.v }} (neueste Version)" \
-              --notes "PC: Filament-Manager.exe herunterladen und starten (Python wird nicht benötigt). Handy: Filament-Manager.apk auf dem Android-Handy installieren." \
+              --notes "PC: Filament-Manager-Setup.exe herunterladen und installieren (Python wird nicht benötigt). Handy: Filament-Manager.apk auf dem Android-Handy installieren." \
               --latest
           fi
