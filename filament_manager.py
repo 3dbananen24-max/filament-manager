@@ -25,15 +25,17 @@ import urllib.error
 import urllib.parse
 import uuid
 import copy
+import math
 import zipfile
 import webbrowser
 from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 from ente import Duck, OUTFITS, unlocked_outfits
+import modelle
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.4"
+APP_VERSION = "4.5"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -76,11 +78,16 @@ DEFAULT_SETTINGS = {
     "update_check": True, "seen_version": "",
     "duck_enabled": True, "duck_voice": False, "duck_sound": True, "duck_tips": True, "duck_models": True,
     "duck_models_folder": "", "duck_outfit": "Automatisch", "duck_sleep_min": 5,
+    "model_folders": [], "model_meta": {},
 }
 
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.5": ["Neuer Reiter „Modelle“: deine STL-, 3MF- und OBJ-Dateien mit Vorschaubild bzw. kleiner 3D-Vorschau",
+            "„Schon gedruckt“ mit Datum und Spule – wird auch automatisch erkannt, wenn ein Druck so heißt wie die Datei",
+            "Schlagwörter wie „Deko“ oder „Ersatzteil“ und Filter danach",
+            "Doppelte Modelldateien finden, die nur Platz fressen"],
     "4.4": ["Die druck.ente wohnt jetzt unten im Fenster: watschelt beim Start rein und winkt, gibt Tipps und erzählt dir, was los ist",
             "Antippen → Quak und ein kleines Kunststück",
             "Beim Drucken tanzt sie auf dem Fortschrittsbalken mit, bis der Druck fertig ist",
@@ -1522,11 +1529,12 @@ class App(tk.Tk):
         self.build_regal()
         self.build_plan()
         self.build_orders()
+        self.build_models()
         self.build_history()
         self.build_stats()
         self.build_calc()
         self.build_settings()
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()))
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()), add="+")
 
         self.status = ttk.Label(self, text=f"Daten: {DATA_FILE}", style="Status.TLabel", anchor="w")
         self.status.pack(fill="x", padx=10, pady=(6, 0))
@@ -2684,6 +2692,383 @@ class App(tk.Tk):
             txt += f" · {fmt_eur(unpaid)} noch nicht bezahlt"
         self.lbl_orders.config(text=txt)
 
+
+    # ---------- Tab: Modelle (Bibliothek)
+    def model_folders(self):
+        st = self.store.settings
+        f = [x for x in st.get("model_folders", []) if x]
+        if not f:
+            f = [st.get("duck_models_folder") or os.path.join(os.path.expanduser("~"), "Downloads")]
+        return f
+
+    def build_models(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.tab_models = f
+        self.nb.add(f, text="Modelle")
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(1, weight=1)
+        top = ttk.Frame(f)
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.lbl_models = ttk.Label(top, text="Modelle", style="H2.TLabel")
+        self.lbl_models.pack(side="left")
+        ttk.Button(top, text="Doppelte finden", command=self.model_dupes).pack(side="right")
+        ttk.Button(top, text="Neu einlesen", command=self.model_scan).pack(side="right", padx=6)
+        ttk.Button(top, text="Ordner …", command=self.model_folder_dialog).pack(side="right")
+        self.m_tag = ttk.Combobox(top, state="readonly", width=14)
+        self.m_tag.pack(side="right", padx=6)
+        self.m_tag.bind("<<ComboboxSelected>>", lambda e: self.refresh_models())
+        ttk.Label(top, text="Schlagwort:").pack(side="right")
+        self.m_q = tk.StringVar()
+        self.m_q.trace_add("write", lambda *_: self.refresh_models())
+        ttk.Entry(top, textvariable=self.m_q, width=18).pack(side="right", padx=(0, 10))
+        ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
+        lf = ttk.Frame(f)
+        lf.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
+        wrap = ttk.Frame(lf)
+        wrap.pack(fill="both", expand=True)
+        self.mtv = ttk.Treeview(wrap, columns=("name", "typ", "groesse", "datum", "tags", "druck"), show="tree headings",
+                                selectmode="browse")
+        self.mtv.column("#0", width=40, stretch=False, anchor="center")
+        for c, h, w in (("name", "Modell", 230), ("typ", "Typ", 45), ("groesse", "Größe", 70), ("datum", "Geladen", 85),
+                        ("tags", "Schlagwörter", 140), ("druck", "Schon gedruckt", 190)):
+            self.mtv.heading(c, text=h)
+            self.mtv.column(c, width=w, anchor="e" if c == "groesse" else "w", stretch=c in ("name", "druck"))
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.mtv.yview)
+        self.mtv.configure(yscrollcommand=sb.set)
+        self.mtv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        self.mtv.bind("<<TreeviewSelect>>", lambda e: self.model_show())
+        self.mtv.bind("<Button-3>", self.model_menu)
+        self.mtv.tag_configure("printed", foreground=self.pal["muted"])
+        side = ttk.Frame(f, style="Card.TFrame", padding=12)
+        side.grid(row=1, column=1, sticky="ns")
+        self.m_cv = tk.Canvas(side, width=260, height=230, highlightthickness=0, bd=0, bg=self.pal["card"])
+        self.m_cv.pack()
+        self.m_title = ttk.Label(side, text="", style="CardText.TLabel", font=("Segoe UI", 11, "bold"), wraplength=260)
+        self.m_title.pack(anchor="w", pady=(8, 0))
+        self.m_info = ttk.Label(side, text="Wähle links ein Modell.", style="CardMuted.TLabel", wraplength=260, justify="left")
+        self.m_info.pack(anchor="w", pady=(2, 8))
+        ttk.Button(side, text="Schlagwörter …", command=self.model_tags).pack(fill="x")
+        ttk.Button(side, text="✓ Als gedruckt markieren …", command=self.model_printed).pack(fill="x", pady=4)
+        ttk.Button(side, text="Im Ordner zeigen", command=self.model_reveal).pack(fill="x")
+        ttk.Label(f, text="„Schon gedruckt“ erkennt der Filament-Manager auch selbst, wenn ein gebuchter Druck so heißt wie die Datei.",
+                  style="Muted.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.models, self.model_thumbs, self.model_png = [], {}, {}
+        self._models_loaded = False
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.after_idle(self._models_tab), add="+")
+
+    def _models_tab(self):
+        if self.nb.select() == str(self.tab_models) and not self._models_loaded:
+            self._models_loaded = True
+            self.model_scan()
+
+    def model_scan(self):
+        folders = self.model_folders()
+        self.lbl_models.config(text="Suche Modelle …")
+
+        def run():
+            ms = modelle.scan_models(folders)
+            thumbs = {}
+            for m in ms[:600]:
+                if m["ext"] == "3MF":
+                    data = modelle.thumbnail_3mf(m["path"])
+                    if data:
+                        thumbs[m["key"]] = data
+            self.call_main(done, ms, thumbs)
+
+        def done(ms, thumbs):
+            self.models, self.model_png, self.model_thumbs = ms, thumbs, {}
+            self.refresh_models()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def model_meta(self, m):
+        return self.store.settings.setdefault("model_meta", {}).get(m["key"], {})
+
+    def model_printed_info(self, m, by_name=None):
+        meta = self.model_meta(m)
+        hits = [(p.get("date", ""), p.get("spool", "")) for p in meta.get("printed", [])]
+        if by_name is None:
+            by_name = self.history_by_name()
+        hits += by_name.get(m["name"].lower(), [])
+        return sorted(hits, reverse=True)
+
+    def history_by_name(self):
+        out = {}
+        for h in self.store.history:
+            if h.get("name") and not h.get("failed"):
+                out.setdefault(h["name"].lower(), []).append((h.get("date", "")[:10], h.get("spool", "")))
+        return out
+
+    def model_thumb(self, m, size=26):
+        key = (m["key"], size)
+        if key in self.model_thumbs:
+            return self.model_thumbs[key]
+        data = self.model_png.get(m["key"])
+        img = ""
+        if data:
+            try:
+                w, h = modelle.png_size(data)
+                im = tk.PhotoImage(data=data)
+                fac = max(1, math.ceil(max(w, h) / size))
+                img = im.subsample(fac) if fac > 1 else im
+            except tk.TclError:
+                img = ""
+        self.model_thumbs[key] = img
+        return img
+
+    def refresh_models(self):
+        if not hasattr(self, "mtv"):
+            return
+        meta_all = self.store.settings.get("model_meta", {})
+        tags = sorted({t for v in meta_all.values() for t in v.get("tags", [])}, key=str.lower)
+        self.m_tag["values"] = ["(alle)"] + tags
+        if self.m_tag.get() not in self.m_tag["values"]:
+            self.m_tag.set("(alle)")
+        tag, q = self.m_tag.get(), self.m_q.get().lower().strip()
+        sel = self.mtv.selection()
+        self.mtv.delete(*self.mtv.get_children())
+        shown, by_name = 0, self.history_by_name()
+        for m in self.models:
+            mt = meta_all.get(m["key"], {})
+            if tag != "(alle)" and tag not in mt.get("tags", []):
+                continue
+            if q and q not in (m["name"] + " " + " ".join(mt.get("tags", []))).lower():
+                continue
+            pr = self.model_printed_info(m, by_name)
+            ptxt = (f"✓ {pr[0][0]}" + (f" · {pr[0][1]}" if pr[0][1] else "") + (f"  (+{len(pr) - 1})" if len(pr) > 1 else "")) if pr else ""
+            self.mtv.insert("", "end", iid=m["key"], image=self.model_thumb(m), tags=("printed",) if pr else (), values=(
+                m["name"], m["ext"], f"{m['size'] / 1048576:.1f} MB".replace(".", ","),
+                datetime.fromtimestamp(m["mtime"]).strftime("%d.%m.%Y"), ", ".join(mt.get("tags", [])), ptxt))
+            shown += 1
+        keep = [i for i in sel if self.mtv.exists(i)]
+        if keep:
+            self.mtv.selection_set(keep)
+        n_pr = sum(1 for m in self.models if self.model_printed_info(m, by_name))
+        self.lbl_models.config(text=f"{len(self.models)} Modelle" + (f" · {shown} angezeigt" if shown != len(self.models) else "")
+                               + (f" · {n_pr} schon gedruckt" if n_pr else "") if self.models else
+                               "Keine Modelle gefunden – über „Ordner …“ festlegen, wo deine STL/3MF-Dateien liegen")
+
+    def model_cur(self):
+        sel = self.mtv.selection()
+        return next((m for m in self.models if m["key"] == (sel[0] if sel else "")), None)
+
+    def model_show(self):
+        m = self.model_cur()
+        cv, p = self.m_cv, self.pal
+        cv.configure(bg=p["card"])
+        cv.delete("all")
+        if not m:
+            return
+        self.m_title.config(text=m["name"])
+        pr = self.model_printed_info(m)
+        mt = self.model_meta(m)
+        info = [f"{m['ext']} · {m['size'] / 1048576:.1f} MB · {datetime.fromtimestamp(m['mtime']):%d.%m.%Y}".replace(".", ",", 1),
+                os.path.dirname(m["path"])]
+        if mt.get("tags"):
+            info.append("Schlagwörter: " + ", ".join(mt["tags"]))
+        info.append(("Gedruckt: " + "; ".join(f"{d} {s}".strip() for d, s in pr[:3])) if pr else "Noch nicht gedruckt")
+        self.m_info.config(text="\n".join(info))
+        big = self.model_thumb(m, 220)
+        if big:
+            cv.create_image(130, 115, image=big)
+            return
+        cv.create_text(130, 115, text="Vorschau wird berechnet …", fill=p["muted"], font=("Segoe UI", 9))
+        path = m["path"]
+
+        def run():
+            tris = modelle.load_triangles(path, 4000)
+            polys, _ = modelle.project(tris, 260, 230)
+            self.call_main(draw, polys)
+
+        def draw(polys):
+            if self.model_cur() is not m:
+                return
+            cv.delete("all")
+            if not polys:
+                cv.create_text(130, 115, text="Keine Vorschau möglich", fill=p["muted"], font=("Segoe UI", 9))
+                return
+            for pts, k in polys:
+                c = modelle.shade_color("#ffc83d", k)
+                cv.create_polygon([v for pt in pts for v in pt], fill=c, outline=c)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def model_menu(self, e):
+        row = self.mtv.identify_row(e.y)
+        if not row:
+            return
+        self.mtv.selection_set(row)
+        mm = tk.Menu(self, tearoff=0)
+        mm.add_command(label="Schlagwörter …", command=self.model_tags)
+        mm.add_command(label="✓ Als gedruckt markieren …", command=self.model_printed)
+        mm.add_command(label="Im Ordner zeigen", command=self.model_reveal)
+        mm.tk_popup(e.x_root, e.y_root)
+
+    def model_tags(self):
+        m = self.model_cur()
+        if not m:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst ein Modell auswählen.")
+            return
+        meta = self.store.settings.setdefault("model_meta", {})
+        cur = meta.get(m["key"], {}).get("tags", [])
+        known = sorted({t for v in meta.values() for t in v.get("tags", [])} | set(modelle.DEFAULT_TAGS), key=str.lower)
+        d = Dialog(self, "Schlagwörter")
+        ttk.Label(d.body, text=m["name"], style="H2.TLabel").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        vars_ = {}
+        for i, t in enumerate(known):
+            v = tk.BooleanVar(value=t in cur)
+            ttk.Checkbutton(d.body, text=t, variable=v).grid(row=1 + i // 3, column=i % 3, sticky="w", padx=(0, 14))
+            vars_[t] = v
+        d.row = 2 + len(known) // 3
+        e = d.field("Eigene (mit Komma)", ", ".join(t for t in cur if t not in known))
+
+        def ok():
+            tags = [t for t, v in vars_.items() if v.get()]
+            tags += [x.strip() for x in e.var.get().split(",") if x.strip() and x.strip() not in tags]
+            meta.setdefault(m["key"], {})["tags"] = tags
+            d.result = True
+            d.destroy()
+        d.ok = ok
+        d.buttons()
+        if d.show():
+            self.store.write()
+            self.refresh_models()
+            self.model_show()
+
+    def model_printed(self):
+        m = self.model_cur()
+        if not m:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst ein Modell auswählen.")
+            return
+        d = Dialog(self, "Schon gedruckt")
+        ttk.Label(d.body, text=m["name"], style="H2.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        d.row = 1
+        e_date = d.field("Datum (JJJJ-MM-TT)", today())
+        spools = sorted(self.store.spools, key=lambda x: x["id"])
+        cb = ttk.Combobox(d.body, state="readonly", width=34, values=["(egal)"] + [spool_label(x) for x in spools])
+        cb.current(0)
+        d.field("Mit welcher Spule?", widget=cb)
+
+        def ok():
+            sp = cb.get() if cb.current() > 0 else ""
+            meta = self.store.settings.setdefault("model_meta", {}).setdefault(m["key"], {})
+            meta.setdefault("printed", []).append({"date": e_date.var.get().strip() or today(), "spool": sp})
+            d.result = True
+            d.destroy()
+        d.ok = ok
+        d.buttons()
+        if d.show():
+            self.store.write()
+            self.refresh_models()
+            self.model_show()
+
+    def model_reveal(self):
+        m = self.model_cur()
+        if not m:
+            return
+        if sys.platform == "win32":
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(m["path"])])
+        else:
+            self.open_folder(os.path.dirname(m["path"]))
+
+    def model_folder_dialog(self):
+        st = self.store.settings
+        folders = list(self.model_folders())
+        d = Dialog(self, "Modell-Ordner")
+        ttk.Label(d.body, text="Hier sucht der Filament-Manager nach STL-, 3MF- und OBJ-Dateien:",
+                  style="Muted.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        lb = tk.Listbox(d.body, width=60, height=6, bg=self.pal["field"], fg=self.pal["ink"], bd=1, relief="solid")
+        lb.grid(row=1, column=0, columnspan=2, sticky="ew", pady=8)
+        for x in folders:
+            lb.insert("end", x)
+        bf = ttk.Frame(d.body)
+        bf.grid(row=2, column=0, columnspan=2, sticky="w")
+
+        def add():
+            x = filedialog.askdirectory(parent=d, title="Ordner mit Modellen wählen")
+            if x and x not in folders:
+                folders.append(x)
+                lb.insert("end", x)
+
+        def rem():
+            for i in reversed(lb.curselection()):
+                folders.pop(i)
+                lb.delete(i)
+        ttk.Button(bf, text="Ordner hinzufügen …", command=add).pack(side="left")
+        ttk.Button(bf, text="Entfernen", command=rem).pack(side="left", padx=6)
+        d.row = 3
+
+        def ok():
+            st["model_folders"] = folders
+            d.result = True
+            d.destroy()
+        d.ok = ok
+        d.buttons()
+        if d.show():
+            self.store.write()
+            if hasattr(self, "duck"):
+                self.duck.keywords = None
+            self.model_scan()
+
+    def model_dupes(self):
+        if not self.models:
+            messagebox.showinfo(APP_NAME, "Erst Modelle einlesen.")
+            return
+        self.set_status("Suche doppelte Dateien …")
+        ms = list(self.models)
+
+        def run():
+            groups = modelle.find_duplicates(ms)
+            self.call_main(show, groups)
+
+        def show(groups):
+            if not groups:
+                self.set_status("Keine doppelten Modelle gefunden. 🎉")
+                messagebox.showinfo(APP_NAME, "Keine doppelten Modelle gefunden. 🎉")
+                return
+            waste = sum(g[0]["size"] * (len(g) - 1) for g in groups)
+            self.set_status(f"{len(groups)} doppelte Modelle gefunden ({waste / 1048576:.1f} MB doppelt)".replace(".", ",") + ".")
+            d = Dialog(self, "Doppelte Modelle")
+            mb = f"{waste / 1048576:.1f}".replace(".", ",")
+            ttk.Label(d.body, text=(f"{len(groups)} Modelle liegen" if len(groups) > 1 else "1 Modell liegt") +
+                      f" mehrfach da – zusammen {mb} MB doppelt.", style="H2.TLabel").grid(row=0, column=0, sticky="w")
+            ttk.Label(d.body, text="Doppelklick zeigt die Datei im Ordner – löschen kannst du sie dort selbst.",
+                      style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(0, 6))
+            tv = ttk.Treeview(d.body, columns=("p", "g"), show="tree headings", height=14)
+            tv.heading("#0", text="Modell")
+            tv.heading("p", text="Ordner")
+            tv.heading("g", text="Größe")
+            tv.column("#0", width=220)
+            tv.column("p", width=360)
+            tv.column("g", width=70, anchor="e")
+            for i, g in enumerate(groups):
+                parent = tv.insert("", "end", text=f"{g[0]['name']} ({len(g)}×)", open=True,
+                                   values=("", f"{g[0]['size'] / 1048576:.1f} MB".replace(".", ",")))
+                for m in g:
+                    tv.insert(parent, "end", iid=f"{i}|{m['key']}", text=os.path.basename(m["path"]),
+                              values=(os.path.dirname(m["path"]), ""))
+            tv.grid(row=2, column=0, sticky="nsew")
+
+            def reveal(e):
+                sel = tv.selection()
+                if sel and "|" in sel[0]:
+                    key = sel[0].split("|", 1)[1]
+                    m = next((x for x in ms if x["key"] == key), None)
+                    if m and sys.platform == "win32":
+                        import subprocess
+                        subprocess.Popen(["explorer", "/select,", os.path.normpath(m["path"])])
+                    elif m:
+                        self.open_folder(os.path.dirname(m["path"]))
+            tv.bind("<Double-1>", reveal)
+            d.row = 3
+            d.ok = d.destroy
+            d.buttons("Schließen")
+            d.show()
+
+        threading.Thread(target=run, daemon=True).start()
+
     # ---------- Rechtsklick-Menü & QR-Etiketten
     def stock_menu(self, e):
         row = self.tv.identify_row(e.y)
@@ -3603,6 +3988,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             self.refresh_plan()
         if hasattr(self, "otv"):
             self.refresh_orders()
+        if hasattr(self, "mtv") and self.models:
+            self.refresh_models()
         if hasattr(self, "rg_cv"):
             self.draw_regal()
 

@@ -324,7 +324,7 @@ class Duck:
         if not st.get("duck_models", True):
             return None
         if self.keywords is None or time.time() - self.kw_time > 1800:
-            folders = [st.get("duck_models_folder") or os.path.join(os.path.expanduser("~"), "Downloads")]
+            folders = self.app.model_folders()
             self.keywords, self.kw_time = model_keywords(folders), time.time()
         if not self.keywords:
             return None

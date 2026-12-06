@@ -19,6 +19,7 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 ## Funktionen
 
 - **Die druck.ente** 🦆 unten im Fenster: watschelt beim Start rein und winkt, gibt Tipps, sagt was gerade druckt und tanzt auf dem Fortschrittsbalken mit, quakt beim Antippen, schläft bei Pause ein, winkt zum Abschied, trägt Schal/Sonnenbrille je nach Jahreszeit oder freigeschaltete Outfits (Weihnachtsmütze, Fliege, Krone …), schlägt MakerWorld-Modelle passend zu deinen Downloads vor und kann sprechen (Windows-Sprachausgabe)
+- **Modelle**: Bibliothek deiner STL/3MF/OBJ-Dateien (Ordner frei wählbar) mit Vorschaubild bzw. 3D-Vorschau, **„Schon gedruckt“** mit Datum und Spule (auch automatisch erkannt), **Schlagwörter** mit Filter, **doppelte Dateien finden**
 - **Aufträge** (Drucke für andere): Kunde, Farbwunsch-Check („reicht das Filament?“), Stand Offen → Druckt → Fertig → Abgeholt, Bezahlt-Haken, **Rechnung per Klick** (HTML → drucken/PDF), **Kundenliste**
 - **Verkaufsrechner**: Preisvorschlag aus Filament, Strom, Fehldruck-Aufschlag, Druckstunden und Gewinnaufschlag
 - **Einkaufen**: Shop-Link pro Spule, aus der Einkaufsliste mit einem Klick zum Shop, bestellte Spulen als **„unterwegs“** (bei Ankunft ein Klick → ins Lager und ins Regal), **Preisverlauf** pro Sorte
