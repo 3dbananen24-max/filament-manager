@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.8"
+APP_VERSION = "4.9"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -73,6 +73,7 @@ DEFAULT_SETTINGS = {
     "sb_url": "https://vxiboujtydcdlitdypvz.supabase.co", "sb_key": "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
     "sync_enabled": False,
     "fach_capacity": 6,
+    "kallax_layout": "quer",
     "sale_profit_pct": 30,          # Verkaufsrechner: Gewinnaufschlag
     "sale_hourly": 0.5,             # Verkaufsrechner: € pro Druckstunde (Maschine/Verschleiß)
     "inv_name": "", "inv_address": "", "inv_contact": "", "inv_small_business": False, "inv_next": 1,
@@ -86,6 +87,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.9": ["Kallax-Regal kann jetzt auch hochkant stehen (3 breit × 4 hoch) – einstellbar unter Einstellungen, gilt auch in der Handy-App"],
     "4.8": ["🎄 Filament-Adventskalender: vom 1. bis 24. Dezember schlägt dir die Ente jeden Tag ein kleines Weihnachtsmodell vor",
             "Sie sucht die passende Spule aus – am liebsten eine, deren Rest du damit aufbrauchen kannst"],
     "4.7": ["Musterplättchen: pro Spule eine kleine Farbprobe als STL – mit Name, Material, Temperatur und einer Treppe, die zeigt, wie durchscheinend die Farbe ist",
@@ -208,6 +210,7 @@ def merge_docs(a, b):
             "min_stock": copy.deepcopy(newer.get("min_stock", [])),
             "fach_off": list(newer["fach_off"] if "fach_off" in newer else
                              (b if newer is a else a).get("fach_off", DEFAULT_SETTINGS["fach_off"])),
+            "kallax_layout": newer.get("kallax_layout") or (b if newer is a else a).get("kallax_layout") or "quer",
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
 
@@ -270,9 +273,18 @@ def achievements(store):
     ]
 
 
-# ----------------------------------------------------------------- Kallax-Regal (4 breit × 3 hoch)
-KALLAX_COLS, KALLAX_ROWS = "ABCD", 3
+# ----------------------------------------------------------------- Kallax-Regal (4 breit × 3 hoch oder 3 breit × 4 hoch)
+KALLAX_LAYOUTS = {"quer": ("ABCD", 3), "hoch": ("ABC", 4)}
+KALLAX_LAYOUT_NAMES = {"quer": "4 breit × 3 hoch", "hoch": "3 breit × 4 hoch"}
+KALLAX_COLS, KALLAX_ROWS = KALLAX_LAYOUTS["quer"]
 FAECHER = [f"{c}{r}" for r in range(1, KALLAX_ROWS + 1) for c in KALLAX_COLS]
+
+
+def set_kallax(layout):
+    """Regal-Ausrichtung umstellen. Spalten heißen A, B, C (, D), Reihen 1, 2, 3 (, 4) von oben."""
+    global KALLAX_COLS, KALLAX_ROWS
+    KALLAX_COLS, KALLAX_ROWS = KALLAX_LAYOUTS.get(layout, KALLAX_LAYOUTS["quer"])
+    FAECHER[:] = [f"{c}{r}" for r in range(1, KALLAX_ROWS + 1) for c in KALLAX_COLS]
 
 
 def fach_spools(spools, fach):
@@ -361,7 +373,8 @@ class Store:
     # --- Änderungen erkennen (für den Sync)
     def _extra(self):
         return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", []),
-                           self.settings.get("min_stock", []), self.settings.get("fach_off", [])], sort_keys=True)
+                           self.settings.get("min_stock", []), self.settings.get("fach_off", []),
+                           self.settings.get("kallax_layout", "quer")], sort_keys=True)
 
     def snapshot(self):
         self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue + self.orders}
@@ -409,6 +422,7 @@ class Store:
                               "custom_brands": self.settings.get("custom_brands", []),
                               "min_stock": self.settings.get("min_stock", []),
                               "fach_off": self.settings.get("fach_off", []),
+                              "kallax_layout": self.settings.get("kallax_layout", "quer"),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
@@ -419,6 +433,8 @@ class Store:
         self.settings["custom_brands"] = d.get("custom_brands", [])
         self.settings["min_stock"] = d.get("min_stock", [])
         self.settings["fach_off"] = d.get("fach_off", self.settings.get("fach_off", DEFAULT_SETTINGS["fach_off"]))
+        self.settings["kallax_layout"] = d.get("kallax_layout") or self.settings.get("kallax_layout", "quer")
+        set_kallax(self.settings["kallax_layout"])
         self.next_id = d.get("next_id", self.next_id)
         self.recompute()
         self.snapshot()
@@ -1524,6 +1540,7 @@ class App(tk.Tk):
         self.geometry("1200x720")
         self.minsize(900, 560)
         self.store = Store(DATA_FILE)
+        set_kallax(self.store.settings.get("kallax_layout", "quer"))
         self.swatches = {}
         self._mainq = queue.Queue()          # Ergebnisse aus Hintergrund-Threads → Oberfläche
         self.after(150, self._drain)
@@ -2255,8 +2272,9 @@ class App(tk.Tk):
         hits = {s.get("fach") for s in st.spools if q and s.get("remaining_g", 0) > 0 and
                 q in f"{spool_label(s)} {s.get('note', '')}".lower()}
         pad, frame = 10, 14
-        cw = (W - 2 * frame - pad * 3) / 4
-        ch = (H - 2 * frame - pad * 2 - 18) / 3
+        nc, nr = len(KALLAX_COLS), KALLAX_ROWS
+        cw = (W - 2 * frame - pad * (nc - 1)) / nc
+        ch = (H - 2 * frame - pad * (nr - 1) - 18) / nr
         cv.create_rectangle(2, 2, W - 2, H - 20, fill="#f2efe9" if p is PALETTES["Hell"] else "#2a2723", outline="")
         self.rg_cells = {}
         for ri in range(KALLAX_ROWS):
@@ -3632,6 +3650,11 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         self.s_theme.grid(row=r[0], column=1, sticky="w")
         r[0] += 1
         entry("Warnung unter (g)", "low_threshold_g")
+        ttk.Label(f, text="Kallax-Regal steht").grid(row=r[0], column=0, sticky="w", pady=4)
+        self.s_kallax = ttk.Combobox(f, values=list(KALLAX_LAYOUT_NAMES.values()), state="readonly", width=18)
+        self.s_kallax.set(KALLAX_LAYOUT_NAMES.get(s.get("kallax_layout", "quer"), KALLAX_LAYOUT_NAMES["quer"]))
+        self.s_kallax.grid(row=r[0], column=1, sticky="w")
+        r[0] += 1
         entry("Spulen pro Kallax-Fach", "fach_capacity")
         note("Einzelne Fächer abschalten (ausgegraut): im Reiter „Regal“ Fach anklicken → „Fach abschalten“.")
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
@@ -4005,6 +4028,15 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             s["duck_outfit"] = self.s_outfit.get().split(" (")[0]
         if hasattr(self, "s_voice_speed") and self.s_voice_speed.get():
             s["duck_voice_speed"] = self.s_voice_speed.get()
+        kallax_msg = ""
+        if hasattr(self, "s_kallax"):
+            lay = next((k for k, v in KALLAX_LAYOUT_NAMES.items() if v == self.s_kallax.get()), "quer")
+            if lay != s.get("kallax_layout", "quer"):
+                s["kallax_layout"] = lay
+                set_kallax(lay)
+                lost = sum(1 for sp in self.store.spools if sp.get("fach") and sp["fach"] not in FAECHER and sp.get("remaining_g", 0) > 0)
+                kallax_msg = (f" Regal umgestellt. {lost} Spule(n) liegen jetzt in einem Fach, das es nicht mehr gibt – "
+                              "die bitte neu einsortieren." if lost else " Regal umgestellt.")
         theme_changed = self.s_theme.get() != s.get("theme")
         s["theme"] = self.s_theme.get()
         self.store.save()
@@ -4014,7 +4046,9 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         if theme_changed:
             self.apply_theme()
         self.refresh()
-        self.set_status("Einstellungen gespeichert." + (" Ordner-Wächter aktiv." if s["watch_enabled"] and s["watch_folder"] else ""))
+        self.set_status("Einstellungen gespeichert." + (" Ordner-Wächter aktiv." if s["watch_enabled"] and s["watch_folder"] else "") + kallax_msg)
+        if kallax_msg:
+            self.draw_regal()
 
     def sync_ha(self):
         self.set_status("Sende an Home Assistant …")

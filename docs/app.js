@@ -64,6 +64,7 @@ function mergeDocs(a, b) {
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
   return { v: 1, spools, history, queue, orders, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
     min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
+    kallax_layout: newer.kallax_layout || (newer === a ? b : a).kallax_layout || "quer",
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -83,7 +84,7 @@ const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.g
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
 let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
-const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || []]);
+const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer"]);
 function takeSnap() {
   snap = {};
   for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) snap[r.uid] = recHash(r);
@@ -151,8 +152,15 @@ const allBrands = () => byUsage([...new Set([...BRANDS, ...(doc.custom_brands ||
 const locations = () => byUsage([...new Set(["im Drucker", ...doc.spools.map((s) => s.location).filter(Boolean)])], "location");
 
 // ------------------------------------------------------------------ Kallax-Regal, Einkauf, Erfolge (wie PC)
-const KCOLS = "ABCD", KROWS = 3;
-const FAECHER = []; for (let r = 1; r <= KROWS; r++) for (const c of KCOLS) FAECHER.push(c + r);
+// Regal steht quer (4 breit × 3 hoch) oder hochkant (3 breit × 4 hoch) – kommt per Sync vom PC
+let KCOLS = "ABCD", KROWS = 3;
+const FAECHER = [];
+function setKallax() {
+  [KCOLS, KROWS] = doc.kallax_layout === "hoch" ? ["ABC", 4] : ["ABCD", 3];
+  FAECHER.length = 0; for (let r = 1; r <= KROWS; r++) for (const c of KCOLS) FAECHER.push(c + r);
+  const g = document.getElementById("kgrid"); if (g) g.style.gridTemplateColumns = `repeat(${KCOLS.length},minmax(0,1fr))`;
+}
+setKallax();
 const fachOff = (f) => (doc.fach_off || []).includes(f);
 const activeFaecher = () => FAECHER.filter((f) => !fachOff(f));
 const fachSpools = (f) => doc.spools.filter((s) => s.fach === f && s.remaining_g > 0);
@@ -293,6 +301,7 @@ function logout() {
 
 // ------------------------------------------------------------------ Darstellung
 function render() {
+  setKallax();
   const sp = doc.spools;
   const total = sp.reduce((a, s) => a + s.remaining_g, 0);
   const sealed = sp.filter((s) => s.sealed && s.remaining_g > 0).length;
@@ -338,6 +347,7 @@ function renderRegal() {
   const q = ui.rq.trim().toLowerCase();
   const match = (s) => q && `${label(s)} ${s.note || ""}`.toLowerCase().includes(q);
   const hits = new Set(doc.spools.filter((s) => s.remaining_g > 0 && match(s)).map((s) => s.fach));
+  setKallax();
   $("#kgrid").innerHTML = FAECHER.map((f) => {
     const inside = fachSpools(f), n = inside.length, full = n >= settings.cap;
     if (fachOff(f)) return `<button class="kcell off${ui.fach === f ? " sel" : ""}" data-fach="${f}"><span class="kh">${f}</span>
