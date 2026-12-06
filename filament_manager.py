@@ -30,9 +30,10 @@ import webbrowser
 from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
+from ente import Duck, OUTFITS, unlocked_outfits
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.3"
+APP_VERSION = "4.4"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -73,11 +74,20 @@ DEFAULT_SETTINGS = {
     "inv_name": "", "inv_address": "", "inv_contact": "", "inv_small_business": False, "inv_next": 1,
     "backup_enabled": True, "backup_keep": 14, "backup_last": "",
     "update_check": True, "seen_version": "",
+    "duck_enabled": True, "duck_voice": False, "duck_sound": True, "duck_tips": True, "duck_models": True,
+    "duck_models_folder": "", "duck_outfit": "Automatisch", "duck_sleep_min": 5,
 }
 
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.4": ["Die druck.ente wohnt jetzt unten im Fenster: watschelt beim Start rein und winkt, gibt Tipps und erzählt dir, was los ist",
+            "Antippen → Quak und ein kleines Kunststück",
+            "Beim Drucken tanzt sie auf dem Fortschrittsbalken mit, bis der Druck fertig ist",
+            "Schläft ein, wenn du länger nichts machst, und winkt zum Abschied",
+            "Im Winter mit Schal, im Sommer mit Sonnenbrille – Outfits wie die Weihnachtsmütze schaltest du über Erfolge frei",
+            "Schlägt dir MakerWorld-Modelle passend zu deinen Downloads vor",
+            "Kann auf Wunsch sprechen (Einstellungen → Die Ente)"],
     "4.3": ["Neuer Reiter „Aufträge“: Drucke für andere mit Kunde, Farbwunsch-Check, Bezahlt-Haken und Rechnung per Klick",
             "Kundenliste mit Anzahl der Aufträge und offenen Beträgen",
             "Verkaufsrechner: Preisvorschlag aus Filament, Strom, Druckzeit und Gewinnaufschlag",
@@ -1519,7 +1529,11 @@ class App(tk.Tk):
         self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()))
 
         self.status = ttk.Label(self, text=f"Daten: {DATA_FILE}", style="Status.TLabel", anchor="w")
-        self.status.pack(fill="x", padx=10, pady=6)
+        self.status.pack(fill="x", padx=10, pady=(6, 0))
+        self._ach_cache = (0, [])
+        self.duck = Duck(self, self)
+        self.duck.cv.pack_configure(before=self.nb)
+        self.protocol("WM_DELETE_WINDOW", lambda: self.duck.goodbye(self.destroy))
 
         self.refresh()
         st = self.store.settings
@@ -1533,7 +1547,7 @@ class App(tk.Tk):
         self.after(1500, self.watch_tick)
         self.after(3000, self.run_backup)
         self.after(4000, self.update_check)
-        self.after(1000, self.whats_new)
+        self.after(3500, self.whats_new)
 
     # ---------- Optik
     def set_icon(self):
@@ -1609,6 +1623,8 @@ class App(tk.Tk):
             self.place_watermark()
             if hasattr(self, "s_brands"):
                 self.s_brands.configure(bg=p["field"], fg=p["ink"], insertbackground=p["ink"])
+            if hasattr(self, "duck"):
+                self.duck.cv.configure(bg=p["bg"])
 
     def call_main(self, fn, *args):
         """Thread-sicher: fn wird im Haupt-Thread ausgeführt."""
@@ -1833,6 +1849,10 @@ class App(tk.Tk):
             remember(self.store, r)
             self.persist()
             self.set_status(f"Spule {spool_label(r)} angelegt.")
+            if r.get("ordered"):
+                self.duck.say("Bestellt! Ich sag Bescheid, wenn du sie als angekommen markierst. 📦", 5)
+            elif r.get("fach"):
+                self.duck.say(f"Ab ins Fach {r['fach']} mit der neuen Spule! 🦆", 5)
 
     def edit_spool(self):
         s = self.selected()
@@ -2101,7 +2121,10 @@ class App(tk.Tk):
         r = UseDialog(self, None, info, title=hint + " – auf welche Spule buchen?").show()
         if r:
             r["file"] = ""
+            r["live"] = True                      # kommt direkt vom Slicer → Druck läuft gerade an
             self.book(r)
+            if r.get("hours"):
+                self.duck.say(f"Los geht's! „{r.get('name', 'Dein Druck')}“ läuft – ich tanz so lange auf dem Balken mit. 💃", 7)
         self.finish_file(path)
 
 
@@ -3118,6 +3141,33 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
 
+        head("Die Ente 🦆")
+        check("Ente anzeigen (unten im Fenster)", "duck_enabled")
+        check("Ente spricht (Windows-Sprachausgabe)", "duck_voice")
+        check("Quak-Geräusch beim Antippen", "duck_sound")
+        check("Ab und zu Tipps geben", "duck_tips")
+        check("Modelle vorschlagen – schaut, was du dir heruntergeladen hast", "duck_models")
+        ttk.Label(f, text="Ordner mit deinen Downloads").grid(row=r[0], column=0, sticky="w", pady=4)
+        mf = ttk.Frame(f)
+        mf.grid(row=r[0], column=1, sticky="w")
+        self.s_vars["duck_models_folder"] = tk.StringVar(value=s.get("duck_models_folder", ""))
+        ttk.Entry(mf, textvariable=self.s_vars["duck_models_folder"], width=44).pack(side="left")
+        ttk.Button(mf, text="Wählen …", command=lambda: self.s_vars["duck_models_folder"].set(
+            filedialog.askdirectory(title="Download-Ordner wählen") or self.s_vars["duck_models_folder"].get())).pack(side="left", padx=6)
+        r[0] += 1
+        note("Leer = dein normaler Downloads-Ordner. Die Ente liest nur die Dateinamen von STL/3MF-Dateien\n"
+             "und schlägt dir dazu passende Modelle auf MakerWorld vor – es wird nichts hochgeladen.")
+        entry("Einschlafen nach … Minuten ohne Klick", "duck_sleep_min")
+        ttk.Label(f, text="Outfit").grid(row=r[0], column=0, sticky="w", pady=4)
+        of = ttk.Frame(f)
+        of.grid(row=r[0], column=1, sticky="w")
+        self.s_outfit = ttk.Combobox(of, state="readonly", width=18)
+        self.s_outfit.pack(side="left")
+        self.lbl_outfits = ttk.Label(of, text="", style="Muted.TLabel")
+        self.lbl_outfits.pack(side="left", padx=8)
+        r[0] += 1
+        self.fill_outfits()
+
         head("Eigene Filament-Marken")
         ttk.Label(f, text="Zusätzliche Marken\n(eine pro Zeile)").grid(row=r[0], column=0, sticky="nw", pady=4)
         self.s_brands = tk.Text(f, width=40, height=5, font=("Segoe UI", 10), bd=1, relief="solid",
@@ -3402,7 +3452,34 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             self.duck_news("\n".join(lines))
 
     def duck_news(self, text):
-        messagebox.showinfo(f"{APP_NAME} – Was ist neu?", "🦆 Quak! Das ist neu:\n\n" + text)
+        if self.store.settings.get("duck_enabled", True) and self.duck.x is not None:
+            self.duck.news(text)
+        else:
+            messagebox.showinfo(f"{APP_NAME} – Was ist neu?", "🦆 Quak! Das ist neu:\n\n" + text)
+
+    def fill_outfits(self, keep=False):
+        if not hasattr(self, "s_outfit"):
+            return
+        have = unlocked_outfits(achievements(self.store))
+        self.s_outfit["values"] = ["Automatisch (Jahreszeit)", "Keins"] + have
+        if keep and self.s_outfit.get() in self.s_outfit["values"]:
+            pass
+        else:
+            cur = self.store.settings.get("duck_outfit", "Automatisch")
+            self.s_outfit.set("Automatisch (Jahreszeit)" if cur == "Automatisch" or (cur not in have and cur != "Keins") else cur)
+        locked = [f"{o} ({why})" for o, (_, why) in OUTFITS.items() if o not in have]
+        self.lbl_outfits.config(text=("Noch freischalten: " + ", ".join(locked)) if locked else "Alle Outfits freigeschaltet! 👑")
+
+    def achievements_cached(self):
+        t, a = self._ach_cache
+        if time.time() - t > 30:
+            a = achievements(self.store)
+            self._ach_cache = (time.time(), a)
+        return a
+
+    def dry_due(self):
+        st = self.store.settings
+        return [s for s in self.store.spools if not s.get("ordered") and dry_status(s, st)[1]]
 
     def pick_folder(self):
         d = filedialog.askdirectory(title="Slicer-Ausgabeordner wählen")
@@ -3414,13 +3491,16 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         for k, v in self.s_vars.items():
             if isinstance(v, tk.BooleanVar):
                 s[k] = v.get()
-            elif k in ("ha_url", "ha_token", "watch_folder", "sb_url", "sb_key", "sb_email", "inv_name", "inv_address", "inv_contact"):
+            elif k in ("ha_url", "ha_token", "watch_folder", "sb_url", "sb_key", "sb_email", "inv_name", "inv_address", "inv_contact",
+                       "duck_models_folder"):
                 s[k] = v.get().strip()
             else:
                 n = num(v.get())
                 if n is not None:
                     s[k] = n
         s["custom_brands"] = [b.strip() for b in self.s_brands.get("1.0", "end").splitlines() if b.strip()]
+        if hasattr(self, "s_outfit") and self.s_outfit.get():
+            s["duck_outfit"] = self.s_outfit.get().split(" (")[0]
         theme_changed = self.s_theme.get() != s.get("theme")
         s["theme"] = self.s_theme.get()
         self.store.save()
@@ -3534,6 +3614,9 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         self._calc_spools = list(st.spools)
         self.c_spool["values"] = [spool_label(s) for s in self._calc_spools]
         self.draw_stats()
+        self._ach_cache = (0, [])
+        if hasattr(self, "s_outfit"):
+            self.fill_outfits(keep=True)
 
 
 if __name__ == "__main__":
