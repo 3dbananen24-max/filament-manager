@@ -28,7 +28,7 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 - **Mindestbestand** pro Sorte (z. B. „Sunlu PETG Schwarz – immer 2 Spulen“), fehlt etwas, steht es auf der Einkaufsliste
 - **Planen**: Druckwarteschlange (prüft, ob das Filament reicht) und automatische Einkaufsliste
 - **Drucktemperaturen** pro Spule, **Fehldrucke** erfassen (nur gedruckter Anteil wird abgezogen), **Verlauf pro Spule**
-- **Erfolge** und **meistverdruckte Farben** in der Statistik, **QR-Etiketten** und **Musterplättchen** (Farbprobe als STL) für die Spulen, **CSV-Import** (z. B. Bestellungen)
+- **Erfolge** und **meistverdruckte Farben** in der Statistik, **QR-Etiketten** und **Musterplättchen** (Farbprobe als STL) für die Spulen, **Filament-Adventskalender** im Dezember, **CSV-Import** (z. B. Bestellungen)
 
 - **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Verlauf, Statistik)
 

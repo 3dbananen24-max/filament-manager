@@ -34,9 +34,10 @@ from tkinter import ttk, messagebox, colorchooser, filedialog
 from ente import Duck, OUTFITS, unlocked_outfits
 import modelle
 import muster
+import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.7"
+APP_VERSION = "4.8"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -85,6 +86,8 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.8": ["🎄 Filament-Adventskalender: vom 1. bis 24. Dezember schlägt dir die Ente jeden Tag ein kleines Weihnachtsmodell vor",
+            "Sie sucht die passende Spule aus – am liebsten eine, deren Rest du damit aufbrauchen kannst"],
     "4.7": ["Musterplättchen: pro Spule eine kleine Farbprobe als STL – mit Name, Material, Temperatur und einer Treppe, die zeigt, wie durchscheinend die Farbe ist",
             "Zu finden über den Knopf „Musterplättchen“ im Lager oder per Rechtsklick auf eine Spule"],
     "4.6": ["Die Ente spricht jetzt langsamer – Tempo einstellbar unter Einstellungen → Die Ente (Langsam, Normal, Schnell)"],
@@ -1558,6 +1561,7 @@ class App(tk.Tk):
         self.inbox_queued, self.recent_prints = set(), {}
         self.after(1500, self.watch_tick)
         self.after(3000, self.run_backup)
+        self.after(6000, self.advent_hint)
         self.after(4000, self.update_check)
         self.after(3500, self.whats_new)
 
@@ -1781,6 +1785,8 @@ class App(tk.Tk):
         ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="QR-Etiketten", command=self.qr_labels).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Musterplättchen", command=self.make_swatches).pack(side="right", padx=(10, 0))
+        if date.today().month == 12 and date.today().day <= 26:
+            ttk.Button(top, text="🎄 Adventskalender", command=self.advent_dialog).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Import", command=self.import_csv).pack(side="right", padx=(10, 0))
         ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
         ttk.Label(top, text="Suchen:").pack(side="right", padx=6)
@@ -3202,6 +3208,82 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                 self.duck.say("Quak! Deine Musterplättchen liegen bereit. Druck sie mit der passenden Spule, dann siehst du die echte Farbe.", 8)
             except Exception:
                 pass
+
+    # ---------- Adventskalender
+    def advent_opened(self):
+        return self.store.settings.setdefault("advent_open", {}).setdefault(str(date.today().year), [])
+
+    def advent_hint(self):
+        """Im Advent einmal am Tag: die Ente sagt, dass ein neues Türchen bereit ist."""
+        t = date.today()
+        if not advent.is_advent(t) or t.day in self.advent_opened():
+            return
+        try:
+            self.duck.say(f"Quak! Türchen {t.day} im Adventskalender ist bereit. Klick oben im Lager auf „🎄 Adventskalender“!", 9)
+        except Exception:
+            pass
+
+    def advent_dialog(self):
+        t = date.today()
+        p = self.pal
+        win = tk.Toplevel(self)
+        win.title("🎄 Filament-Adventskalender")
+        win.configure(bg=p["bg"])
+        win.transient(self)
+        tk.Label(win, text="Filament-Adventskalender", bg=p["bg"], fg=p["acc"], font=("Segoe UI", 15, "bold")).pack(pady=(12, 0))
+        tk.Label(win, text="Jeden Tag ein kleines Weihnachtsmodell – passend zu den Resten auf deinen Spulen.",
+                 bg=p["bg"], fg=p["muted"], font=("Segoe UI", 10)).pack(pady=(0, 8))
+        grid = tk.Frame(win, bg=p["bg"])
+        grid.pack(padx=14)
+        info = tk.Frame(win, bg=p["card"], padx=14, pady=10)
+        info.pack(fill="x", padx=14, pady=12)
+        msg = tk.Label(info, text="Öffne ein Türchen!", bg=p["card"], fg=p["ink"], font=("Segoe UI", 11),
+                       justify="left", wraplength=460, anchor="w")
+        msg.pack(anchor="w", fill="x")
+        link = tk.Label(info, text="", bg=p["card"], fg=p["acc"], cursor="hand2", font=("Segoe UI", 10, "underline"))
+        link.pack(anchor="w", pady=(6, 0))
+        opened = self.advent_opened()
+        order = [17, 4, 22, 9, 1, 14, 20, 6, 12, 24, 3, 18, 8, 15, 11, 2, 23, 7, 19, 13, 5, 21, 10, 16]
+        buttons = {}
+
+        def can_open(d):
+            return t.month == 12 and d <= t.day
+
+        def open_door(d):
+            info_d = advent.door(d, self.store.spools)
+            sp = info_d["spool"]
+            text = f"Türchen {d}: {info_d['name']} (etwa {info_d['grams']} g)\n\n"
+            if sp:
+                text += f"Nimm dafür {spool_label(sp)}. Da sind noch {fmt_g(sp.get('remaining_g', 0))} drauf"
+                text += " – perfekt, um den Rest zu verbrauchen!" if sp.get("remaining_g", 0) < 250 else "."
+                if sp.get("fach"):
+                    text += f" Die Spule liegt in Fach {sp['fach']}."
+            else:
+                text += "Dafür reicht gerade leider keine deiner Spulen."
+            msg.config(text=text)
+            link.config(text="👉 Passende Modelle auf MakerWorld ansehen")
+            link.bind("<Button-1>", lambda e: webbrowser.open(info_d["url"]))
+            if d not in opened:
+                opened.append(d)
+                self.store.save()
+                buttons[d].config(text=f"{d}\n⭐")
+            if d == t.day:
+                try:
+                    self.duck.say(f"Türchen {d}: {info_d['name']}!" + (f" Nimm {sp.get('color_name') or 'die Spule'} #{sp['id']}." if sp else ""), 8)
+                except Exception:
+                    pass
+
+        for i, d in enumerate(order):
+            ok = can_open(d)
+            b = tk.Button(grid, text=f"{d}\n{'⭐' if d in opened else ('🎁' if ok else '🔒')}", width=6, height=2,
+                          font=("Segoe UI", 11, "bold"), relief="flat", cursor="hand2" if ok else "arrow",
+                          bg=p["acc"] if d == t.day and t.month == 12 else p["card"],
+                          fg="#ffffff" if d == t.day and t.month == 12 else p["ink"],
+                          state="normal" if ok else "disabled", command=lambda d=d: open_door(d))
+            b.grid(row=i // 6, column=i % 6, padx=3, pady=3)
+            buttons[d] = b
+        if t.month != 12:
+            msg.config(text="Der Adventskalender geht am 1. Dezember los. 🎄")
 
     # ---------- Tab: Verlauf
     def build_history(self):
