@@ -45,6 +45,8 @@ function mergeDocs(a, b) {
   const spools = mergeList(a.spools, b.spools);
   const history = mergeList(a.history, b.history);
   const queue = mergeList(a.queue, b.queue);
+  const orders = mergeList(a.orders, b.orders);
+  orders.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   queue.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   const newer = (a.extra_mtime || 0) >= (b.extra_mtime || 0) ? a : b;
   const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
@@ -60,7 +62,7 @@ function mergeDocs(a, b) {
   }
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
-  return { v: 1, spools, history, queue, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
+  return { v: 1, spools, history, queue, orders, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
     min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
@@ -84,13 +86,13 @@ let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || []]);
 function takeSnap() {
   snap = {};
-  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) snap[r.uid] = recHash(r);
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) snap[r.uid] = recHash(r);
   snapExtra = extraHash();
 }
 function commit() {           // nach jeder Änderung: Zeitstempel setzen, speichern, syncen
   recompute(doc);
   const t = nowMs(), seen = new Set();
-  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) {
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) {
     if (!r.uid) r.uid = newUid();
     seen.add(r.uid);
     if (snap[r.uid] !== recHash(r)) r.mtime = t;

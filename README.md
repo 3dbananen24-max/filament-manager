@@ -18,6 +18,10 @@ Die EXE wird bei jeder Änderung automatisch von GitHub gebaut (siehe Tab *Actio
 
 ## Funktionen
 
+- **Aufträge** (Drucke für andere): Kunde, Farbwunsch-Check („reicht das Filament?“), Stand Offen → Druckt → Fertig → Abgeholt, Bezahlt-Haken, **Rechnung per Klick** (HTML → drucken/PDF), **Kundenliste**
+- **Verkaufsrechner**: Preisvorschlag aus Filament, Strom, Fehldruck-Aufschlag, Druckstunden und Gewinnaufschlag
+- **Einkaufen**: Shop-Link pro Spule, aus der Einkaufsliste mit einem Klick zum Shop, bestellte Spulen als **„unterwegs“** (bei Ankunft ein Klick → ins Lager und ins Regal), **Preisverlauf** pro Sorte
+- **Backup** jeden Tag automatisch (Ordner `Backups`, die letzten 14 bleiben) und **Update-Hinweis**, wenn auf GitHub eine neue Version liegt – Update per Klick, danach erklärt die Ente, was neu ist
 - **Kallax-Regal (4×3)**: Fach pro Spule, Regal-Ansicht mit Farben, „Wo ist meine Spule?“, Füllstand pro Fach, automatischer Fach-Vorschlag
 - **Mindestbestand** pro Sorte (z. B. „Sunlu PETG Schwarz – immer 2 Spulen“), fehlt etwas, steht es auf der Einkaufsliste
 - **Planen**: Druckwarteschlange (prüft, ob das Filament reicht) und automatische Einkaufsliste
