@@ -67,13 +67,13 @@ Ab dann synchronisieren PC und Handy automatisch (PC alle 30 s und nach jeder Ä
 
 1. Im Filament-Manager: **Einstellungen → Direkt aus dem Slicer → Befehl kopieren**
 2. Im Slicer (Anycubic Slicer Next / OrcaSlicer): rechts **Prozess**, Ansicht auf **Erweitert/Experte**, Reiter **Sonstiges** → **Post-Processing-Skripte** → Befehl einfügen, Prozessprofil speichern
-3. Ab jetzt landet jeder exportierte oder gesendete Druck im Ordner `Slicer-Eingang` neben dem Programm, und der Filament-Manager fragt, auf welche Spule gebucht wird. Der G-Code selbst wird nicht verändert.
+3. Ab jetzt landet jeder exportierte oder gesendete Druck im Ordner `Dokumente\Filament-Manager\Slicer-Eingang`, und der Filament-Manager fragt, auf welche Spule gebucht wird. Der G-Code selbst wird nicht verändert.
 
 Wichtig: Die EXE danach nicht mehr verschieben (sonst stimmt der Pfad im Slicer nicht mehr).
 
 ## Daten
 
-Alles wird in `filament_data.json` neben dem Programm gespeichert. Beim Update einfach die EXE ersetzen – die Datei bleibt.
+Alles wird in `Dokumente\Filament-Manager\filament_data.json` gespeichert – egal, wo die EXE liegt. Beim ersten Start einer neuen Version werden Daten, die noch neben der EXE liegen, automatisch dorthin übernommen.
 
 ## Ohne EXE starten
 

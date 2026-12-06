@@ -9,7 +9,7 @@ Filament-Manager 2.0
 - Hell / Dunkel, Warnung beim Start, Sync nach Home Assistant
 
 Benötigt nur Python 3.8+ (tkinter ist bei Windows-Python dabei).
-Daten liegen in "filament_data.json" neben dem Programm.
+Daten liegen in "Dokumente/Filament-Manager/filament_data.json" (beim Entwickeln neben dem Skript).
 """
 
 import csv
@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.10"
+APP_VERSION = "4.11"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -87,6 +87,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.11": ["Deine Daten liegen jetzt fest in „Dokumente\\Filament-Manager“ – egal, wo die EXE liegt. Neu herunterladen oder verschieben macht die Spulen nicht mehr leer, und du bleibst angemeldet"],
     "4.10": ["Handy-App: zeigt jetzt unter „Mehr“ die Version an, und das Kallax-Regal lässt sich auch dort umstellen"],
     "4.9": ["Kallax-Regal kann jetzt auch hochkant stehen (3 breit × 4 hoch) – einstellbar unter Einstellungen, gilt auch in der Handy-App"],
     "4.8": ["🎄 Filament-Adventskalender: vom 1. bis 24. Dezember schlägt dir die Ente jeden Tag ein kleines Weihnachtsmodell vor",
@@ -133,7 +134,48 @@ def app_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-DATA_FILE = os.path.join(app_dir(), "filament_data.json")
+def documents_dir():
+    """Echter „Dokumente“-Ordner (auch wenn Windows ihn z. B. nach OneDrive verschoben hat)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+                return buf.value
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def data_dir():
+    """Fester Ort für Daten, Backups & Co. – egal, wo die EXE liegt. So gehen beim Neu-Herunterladen
+    der EXE (z. B. in den Download-Ordner) keine Spulen mehr „verloren“."""
+    if getattr(sys, "frozen", False):
+        return os.path.join(documents_dir(), "Filament-Manager")
+    return app_dir()                            # beim Entwickeln: neben dem Skript
+
+
+def migrate_data():
+    """Einmalig: Daten, die noch neben der EXE liegen, in den festen Ordner übernehmen."""
+    import shutil
+    new_dir = data_dir()
+    if os.path.normcase(os.path.abspath(new_dir)) == os.path.normcase(os.path.abspath(app_dir())):
+        return
+    try:
+        os.makedirs(new_dir, exist_ok=True)
+        new = os.path.join(new_dir, "filament_data.json")
+        old = os.path.join(app_dir(), "filament_data.json")
+        if not os.path.exists(new) and os.path.exists(old):
+            shutil.copy2(old, new)
+            ob, nb = os.path.join(app_dir(), "Backups"), os.path.join(new_dir, "Backups")
+            if os.path.isdir(ob) and not os.path.exists(nb):
+                shutil.copytree(ob, nb)
+    except Exception:
+        pass
+
+
+migrate_data()
+DATA_FILE = os.path.join(data_dir(), "filament_data.json")
 
 
 def asset(name):
@@ -147,7 +189,7 @@ def load_image(name):
         return tk.PhotoImage(file=asset(name))
     except Exception:
         return None
-INBOX = os.path.join(app_dir(), "Slicer-Eingang")          # hierhin legt der Slicer jeden Druck (Post-Processing)
+INBOX = os.path.join(data_dir(), "Slicer-Eingang")          # hierhin legt der Slicer jeden Druck (Post-Processing)
 INBOX_DONE = os.path.join(INBOX, "erledigt")
 
 
@@ -543,7 +585,7 @@ def daily_backup(store):
     st = store.settings
     if not st.get("backup_enabled", True) or st.get("backup_last") == today() or not os.path.exists(store.path):
         return None
-    folder = os.path.join(app_dir(), "Backups")
+    folder = os.path.join(data_dir(), "Backups")
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, f"filament_data_{today()}.json")
     with open(store.path, "rb") as a, open(target, "wb") as b:
@@ -2678,7 +2720,7 @@ class App(tk.Tk):
             o["invoice_date"] = today()
             st["inv_next"] = n + 1
             self.persist()
-        folder = os.path.join(app_dir(), "Rechnungen")
+        folder = os.path.join(data_dir(), "Rechnungen")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, f"Rechnung {o['invoice_no']}.html")
         with open(path, "w", encoding="utf-8") as fh:
@@ -3198,7 +3240,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
 .q img{{width:26mm;height:26mm;display:block}}.t{{line-height:1.35}}.c{{position:absolute;right:2mm;top:2mm;width:5mm;height:5mm;border-radius:50%;border:1px solid #333}}
 @media print{{.hint{{display:none}}}}</style></head><body><p class="hint">Mit Strg+P drucken (Ränder: keine). Mit der Handy-Kamera scannen öffnet die Spule in der App.</p>
 {cards}<script>document.querySelectorAll('.q').forEach(e=>{{const q=qrcode(0,'M');q.addData(e.dataset.u);q.make();e.innerHTML=q.createImgTag(4,0);}});</script></body></html>"""
-        out = os.path.join(app_dir(), "QR-Etiketten.html")
+        out = os.path.join(data_dir(), "QR-Etiketten.html")
         with open(out, "w", encoding="utf-8") as f:
             f.write(page)
         webbrowser.open("file:///" + out.replace("\\", "/"))
@@ -3214,7 +3256,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             if not messagebox.askyesno(APP_NAME, f"Keine Spule ausgewählt.\n\nFür alle {len(self.store.spools)} Spulen ein Musterplättchen erstellen?"):
                 return
             spools = sorted(self.store.spools, key=lambda s: s["id"])
-        folder = os.path.join(app_dir(), "Musterplättchen")
+        folder = os.path.join(data_dir(), "Musterplättchen")
         try:
             files = muster.make_swatches(spools, folder)
         except Exception as e:
@@ -3719,7 +3761,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         entry("Kontakt (E-Mail / Telefon)", "inv_contact", 44)
         entry("Nächste Rechnungsnummer", "inv_next")
         check("Hinweis „Kleinunternehmer, § 19 UStG – keine Umsatzsteuer“ auf die Rechnung", "inv_small_business")
-        note("Rechnungen landen als HTML im Ordner „Rechnungen“ neben dem Programm – im Browser mit Strg+P drucken\n"
+        note("Rechnungen landen als HTML im Ordner „Rechnungen“ unter Dokumente\\Filament-Manager – im Browser mit Strg+P drucken\n"
              "oder als PDF speichern. Wer regelmäßig verkauft, sollte vorher klären, ob ein Gewerbe nötig ist.")
 
         head("Backup & Updates")
@@ -3728,7 +3770,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         bk = ttk.Frame(f)
         bk.grid(row=r[0], column=1, sticky="w", pady=(4, 0))
         ttk.Button(bk, text="Jetzt sichern", command=lambda: self.run_backup(force=True)).pack(side="left")
-        ttk.Button(bk, text="Backup-Ordner öffnen", command=lambda: self.open_folder(os.path.join(app_dir(), "Backups"))).pack(side="left", padx=6)
+        ttk.Button(bk, text="Backup-Ordner öffnen", command=lambda: self.open_folder(os.path.join(data_dir(), "Backups"))).pack(side="left", padx=6)
         r[0] += 1
         check("Beim Start nach neuen Versionen auf GitHub schauen", "update_check")
         uf = ttk.Frame(f)
