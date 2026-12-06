@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.12"
+APP_VERSION = "4.13"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -79,7 +79,8 @@ DEFAULT_SETTINGS = {
     "inv_name": "", "inv_address": "", "inv_contact": "", "inv_small_business": False, "inv_next": 1,
     "backup_enabled": True, "backup_keep": 14, "backup_last": "",
     "update_check": True, "seen_version": "",
-    "duck_enabled": True, "duck_voice": False, "duck_voice_speed": "Langsam", "duck_sound": True, "duck_tips": True, "duck_models": True,
+    "duck_enabled": True, "duck_voice": False, "duck_voice_speed": "Langsam",
+    "duck_voice_engine": "Natürlich", "duck_voice_name": "Katja (Frau)", "duck_sound": True, "duck_tips": True, "duck_models": True,
     "duck_models_folder": "", "duck_outfit": "Automatisch", "duck_sleep_min": 5,
     "model_folders": [], "model_meta": {},
 }
@@ -87,6 +88,9 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.13": ["Die Ente hat jetzt eine natürliche, menschliche Stimme (Katja, Amala, Seraphina, Conrad oder Killian) und spricht langsamer",
+             "Neues Sprechtempo „Sehr langsam“ und ein Knopf „Probe hören“ in den Einstellungen",
+             "Ohne Internet spricht sie mit der Windows-Stimme – jetzt auch dort wirklich langsamer"],
     "4.12": ["Richtiger Installer: Filament-Manager-Setup.exe installiert das Programm fest auf dem PC, mit Startmenü- und Desktop-Verknüpfung und Eintrag zum Deinstallieren",
              "Nach dem Installieren findet das Programm deine alten Daten (z. B. im Download-Ordner) von selbst"],
     "4.11": ["Deine Daten liegen jetzt fest in „Dokumente\\Filament-Manager“ – egal, wo die EXE liegt. Neu herunterladen oder verschieben macht die Spulen nicht mehr leer, und du bleibst angemeldet"],
@@ -3737,12 +3741,28 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
 
         head("Die Ente 🦆")
         check("Ente anzeigen (unten im Fenster)", "duck_enabled")
-        check("Ente spricht (Windows-Sprachausgabe)", "duck_voice")
-        ttk.Label(f, text="Sprechtempo der Ente").grid(row=r[0], column=0, sticky="w", pady=4)
-        self.s_voice_speed = ttk.Combobox(f, values=["Langsam", "Normal", "Schnell"], state="readonly", width=10)
-        self.s_voice_speed.set(s.get("duck_voice_speed", "Langsam"))
-        self.s_voice_speed.grid(row=r[0], column=1, sticky="w")
+        check("Ente spricht", "duck_voice")
+        ttk.Label(f, text="Stimme").grid(row=r[0], column=0, sticky="w", pady=4)
+        vf = ttk.Frame(f)
+        vf.grid(row=r[0], column=1, sticky="w")
+        self.s_voice_engine = ttk.Combobox(vf, values=["Natürlich", "Windows"], state="readonly", width=10)
+        self.s_voice_engine.set(s.get("duck_voice_engine", "Natürlich"))
+        self.s_voice_engine.pack(side="left")
+        self.s_voice_name = ttk.Combobox(vf, values=list(Duck.VOICES), state="readonly", width=20)
+        self.s_voice_name.set(s.get("duck_voice_name", "Katja (Frau)"))
+        self.s_voice_name.pack(side="left", padx=6)
         r[0] += 1
+        ttk.Label(f, text="Sprechtempo der Ente").grid(row=r[0], column=0, sticky="w", pady=4)
+        tf = ttk.Frame(f)
+        tf.grid(row=r[0], column=1, sticky="w")
+        self.s_voice_speed = ttk.Combobox(tf, values=list(Duck.SPEED_NATURAL), state="readonly", width=12)
+        sp = s.get("duck_voice_speed", "Langsam")
+        self.s_voice_speed.set(sp if sp in Duck.SPEED_NATURAL else "Langsam")
+        self.s_voice_speed.pack(side="left")
+        ttk.Button(tf, text="▶ Probe hören", command=self.voice_test).pack(side="left", padx=6)
+        r[0] += 1
+        note("„Natürlich“ = echte, menschliche Stimme (braucht Internet, der Text geht dafür an Microsofts Sprachdienst).\n"
+             "Ohne Internet nimmt die Ente automatisch die eingebaute Windows-Stimme.")
         check("Quak-Geräusch beim Antippen", "duck_sound")
         check("Ab und zu Tipps geben", "duck_tips")
         check("Modelle vorschlagen – schaut, was du dir heruntergeladen hast", "duck_models")
@@ -4056,6 +4076,17 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         else:
             messagebox.showinfo(f"{APP_NAME} – Was ist neu?", "🦆 Quak! Das ist neu:\n\n" + text)
 
+    def voice_test(self):
+        st = self.store.settings
+        old = {k: st.get(k) for k in ("duck_voice_speed", "duck_voice_engine", "duck_voice_name")}
+        st.update(duck_voice_speed=self.s_voice_speed.get(), duck_voice_engine=self.s_voice_engine.get(),
+                  duck_voice_name=self.s_voice_name.get())
+        if sys.platform != "win32":
+            messagebox.showinfo(APP_NAME, "Sprechen geht nur unter Windows.")
+        else:
+            self.duck.speak("Quak! Hallo, ich bin deine Druck-Ente. So klinge ich, wenn ich dir Tipps gebe.", force=True)
+        st.update(old)
+
     def fill_outfits(self, keep=False):
         if not hasattr(self, "s_outfit"):
             return
@@ -4102,6 +4133,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             s["duck_outfit"] = self.s_outfit.get().split(" (")[0]
         if hasattr(self, "s_voice_speed") and self.s_voice_speed.get():
             s["duck_voice_speed"] = self.s_voice_speed.get()
+            s["duck_voice_engine"] = self.s_voice_engine.get()
+            s["duck_voice_name"] = self.s_voice_name.get()
         kallax_msg = ""
         if hasattr(self, "s_kallax"):
             lay = next((k for k, v in KALLAX_LAYOUT_NAMES.items() if v == self.s_kallax.get()), "quer")

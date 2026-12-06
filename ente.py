@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 import webbrowser
@@ -233,29 +234,92 @@ class Duck:
         except Exception:
             pass
 
-    def speak(self, text):
-        if not (self.st.get("duck_voice") and sys.platform == "win32"):
+    VOICES = {"Katja (Frau)": "de-DE-KatjaNeural", "Amala (junge Frau)": "de-DE-AmalaNeural",
+              "Seraphina (Frau)": "de-DE-SeraphinaMultilingualNeural", "Conrad (Mann)": "de-DE-ConradNeural",
+              "Killian (junger Mann)": "de-DE-KillianNeural"}
+    SPEED_NATURAL = {"Sehr langsam": "-30%", "Langsam": "-18%", "Normal": "+0%", "Schnell": "+15%"}
+    SPEED_WINDOWS = {"Sehr langsam": -5, "Langsam": -3, "Normal": 0, "Schnell": 2}
+
+    def speak(self, text, force=False):
+        """Liest den Text vor: natürliche Stimme (Internet) oder Windows-Stimme als Ersatz."""
+        if not (force or self.st.get("duck_voice")) or sys.platform != "win32":
             return
         text = _clean_for_speech(text)
         if not text:
             return
-        rate = {"Langsam": "0.8", "Normal": "1.0", "Schnell": "1.2"}.get(self.st.get("duck_voice_speed", "Langsam"), "0.8")
-        esc = (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        ssml = ('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="de-DE">'
-                f'<prosody pitch="x-high" rate="{rate}">{esc}</prosody></speak>')
-        ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-              "try { $v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq 'de-DE' } | Select-Object -First 1; "
-              "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } } catch {}; "
-              "$s.SpeakSsml('" + ssml.replace("'", "''") + "')")
+        self.stop_speaking()
+        self._speak_id = getattr(self, "_speak_id", 0) + 1
+        sid = self._speak_id
+        speed = self.st.get("duck_voice_speed", "Langsam")
+        win_rate = self.SPEED_WINDOWS.get(speed, -3)
+        if self.st.get("duck_voice_engine", "Natürlich") == "Natürlich":
+            voice = self.VOICES.get(self.st.get("duck_voice_name", "Katja (Frau)"), "de-DE-KatjaNeural")
+            rate = self.SPEED_NATURAL.get(speed, "-18%")
+
+            def run():
+                path = None
+                try:
+                    import asyncio
+                    import edge_tts
+                    path = os.path.join(tempfile.gettempdir(), f"druckente_{sid % 4}.mp3")
+
+                    async def go():
+                        await edge_tts.Communicate(text, voice, rate=rate).save(path)
+                    asyncio.run(go())
+                except Exception:
+                    path = None
+                try:                                         # zurück in den Haupt-Thread (Tk ist nicht threadsicher)
+                    if path:
+                        self.app.call_main(self._play, path, sid, text, win_rate)
+                    else:
+                        self.app.call_main(self._speak_windows, text, sid, win_rate)
+                except Exception:
+                    pass
+
+            threading.Thread(target=run, daemon=True).start()
+        else:
+            self._speak_windows(text, sid, win_rate)
+
+    def _play(self, path, sid, text, win_rate):
+        if sid != self._speak_id:                      # inzwischen schon was Neues gesagt
+            return
         try:
-            if self.speech and self.speech.poll() is None:
-                self.speech.kill()
+            import ctypes
+            mci = ctypes.windll.winmm.mciSendStringW
+            mci("close duckvoice", None, 0, None)
+            if mci(f'open "{path}" type mpegvideo alias duckvoice', None, 0, None) != 0:
+                raise OSError("MCI")
+            mci("play duckvoice", None, 0, None)
+        except Exception:
+            self._speak_windows(text, sid, win_rate)
+
+    def _speak_windows(self, text, sid, rate=-3):
+        if sid != self._speak_id:
+            return
+        ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              "try { $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'de-DE' } | "
+              "Select-Object -First 1; if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } } catch {}; "
+              f"$s.Rate = {rate}; $s.Speak('" + text.replace("'", "''") + "')")
+        try:
             self.speech = subprocess.Popen(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
                  base64.b64encode(ps.encode("utf-16-le")).decode("ascii")],
                 creationflags=0x08000000, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
+
+    def stop_speaking(self):
+        try:
+            if self.speech and self.speech.poll() is None:
+                self.speech.kill()
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.winmm.mciSendStringW("close duckvoice", None, 0, None)
+            except Exception:
+                pass
 
     def say(self, text, seconds=7, url=None, speak=True, title=None):
         """Sprechblase über der Ente."""
