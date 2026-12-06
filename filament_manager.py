@@ -32,7 +32,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.1"
+APP_VERSION = "4.2"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -64,6 +64,7 @@ DEFAULT_SETTINGS = {
     "ha_auto_sync": False,
     "custom_brands": [],
     "min_stock": [],
+    "fach_off": ["A3", "B3", "C3", "D3"],     # untere Reihe nicht als Lager
     "sb_url": "https://vxiboujtydcdlitdypvz.supabase.co", "sb_key": "sb_publishable_2t_bC99B0kcV-GrAY7rloQ_wI76sPmC", "sb_email": "", "sb_refresh": "", "sb_access": "", "sb_exp": 0, "sb_uid": "",
     "sync_enabled": False,
     "fach_capacity": 6,
@@ -162,6 +163,8 @@ def merge_docs(a, b):
     return {"v": 1, "spools": spools, "history": history, "queue": queue, "deleted": deleted,
             "memory": copy.deepcopy(newer.get("memory", {})), "custom_brands": list(newer.get("custom_brands", [])),
             "min_stock": copy.deepcopy(newer.get("min_stock", [])),
+            "fach_off": list(newer["fach_off"] if "fach_off" in newer else
+                             (b if newer is a else a).get("fach_off", DEFAULT_SETTINGS["fach_off"])),
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
 
@@ -233,11 +236,17 @@ def fach_spools(spools, fach):
     return [s for s in spools if s.get("fach") == fach and s.get("remaining_g", 0) > 0]
 
 
-def suggest_fach(spools, material, capacity, exclude=None):
+def active_faecher(off):
+    """Fächer, die als Lager genutzt werden (abgeschaltete sind ausgegraut)."""
+    off = set(off or [])
+    return [f for f in FAECHER if f not in off]
+
+
+def suggest_fach(spools, material, capacity, exclude=None, off=None):
     """Freies Fach vorschlagen – am liebsten neben gleichem Material, sonst das leerste."""
     mat = (material or "").upper().split()[0] if material else ""
     best, best_score = None, None
-    for f in FAECHER:
+    for f in active_faecher(off):
         inside = [s for s in fach_spools(spools, f) if s is not exclude]
         if len(inside) >= capacity:
             continue
@@ -308,7 +317,7 @@ class Store:
     # --- Änderungen erkennen (für den Sync)
     def _extra(self):
         return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", []),
-                           self.settings.get("min_stock", [])], sort_keys=True)
+                           self.settings.get("min_stock", []), self.settings.get("fach_off", [])], sort_keys=True)
 
     def snapshot(self):
         self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue}
@@ -355,6 +364,7 @@ class Store:
                               "memory": self.settings.get("memory", {}),
                               "custom_brands": self.settings.get("custom_brands", []),
                               "min_stock": self.settings.get("min_stock", []),
+                              "fach_off": self.settings.get("fach_off", []),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
@@ -363,6 +373,7 @@ class Store:
         self.settings["memory"] = d.get("memory", {})
         self.settings["custom_brands"] = d.get("custom_brands", [])
         self.settings["min_stock"] = d.get("min_stock", [])
+        self.settings["fach_off"] = d.get("fach_off", self.settings.get("fach_off", DEFAULT_SETTINGS["fach_off"]))
         self.next_id = d.get("next_id", self.next_id)
         self.recompute()
         self.snapshot()
@@ -965,7 +976,10 @@ class SpoolDialog(Dialog):
         ttk.Label(tf, text=" °C Bett").pack(side="left")
         self.field("Drucktemperatur", widget=tf)
         ff = ttk.Frame(self.body)
-        self.c_fach = ttk.Combobox(ff, values=["–"] + FAECHER, width=6, state="readonly")
+        fvals = active_faecher(st.settings.get("fach_off"))
+        if s.get("fach") and s["fach"] not in fvals:
+            fvals = fvals + [s["fach"]]
+        self.c_fach = ttk.Combobox(ff, values=["–"] + fvals, width=6, state="readonly")
         self.c_fach.set(s.get("fach") or "–")
         self.c_fach.pack(side="left")
         ttk.Button(ff, text="Fach vorschlagen", command=self.suggest).pack(side="left", padx=8)
@@ -996,7 +1010,8 @@ class SpoolDialog(Dialog):
 
     def suggest(self):
         st = self.store
-        f = suggest_fach(st.spools, self.e_mat.get(), int(st.settings.get("fach_capacity", 6)), self.editing)
+        f = suggest_fach(st.spools, self.e_mat.get(), int(st.settings.get("fach_capacity", 6)), self.editing,
+                         st.settings.get("fach_off"))
         if f:
             self.c_fach.set(f)
             n = len(fach_spools(st.spools, f))
@@ -1709,7 +1724,7 @@ class App(tk.Tk):
                   "fach": col(r, "fach").upper(), "location": col(r, "lagerort", "ort"), "note": col(r, "notiz"),
                   "diameter": 1.75, "dried": "", "opened": "", "added": today(), "id": st.new_id(), "uid": new_uid()}
             if sp["fach"] not in FAECHER:
-                sp["fach"] = suggest_fach(st.spools + made, sp["material"], cap) or ""
+                sp["fach"] = suggest_fach(st.spools + made, sp["material"], cap, off=st.settings.get("fach_off")) or ""
             st.set_rest(sp, num(col(r, "rest"), net) if col(r, "rest") else net)
             made.append(sp)
         if not made:
@@ -1861,6 +1876,8 @@ class App(tk.Tk):
         bf.pack(fill="x", pady=(8, 0))
         ttk.Button(bf, text="Bearbeiten", command=self.regal_open).pack(side="left")
         ttk.Button(bf, text="Spule hierher legen …", command=self.regal_move).pack(side="left", padx=6)
+        self.rg_toggle = ttk.Button(bf, text="Fach abschalten", command=self.regal_toggle)
+        self.rg_toggle.pack(side="left")
         self.rg_sel, self.rg_cells = None, {}
 
     def regal_click(self, e):
@@ -1869,6 +1886,18 @@ class App(tk.Tk):
                 self.rg_sel = f
                 self.draw_regal()
                 return
+
+    def regal_toggle(self):
+        if not self.rg_sel:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst links ein Fach anklicken.")
+            return
+        off = list(self.store.settings.get("fach_off", []))
+        if self.rg_sel in off:
+            off.remove(self.rg_sel)
+        else:
+            off.append(self.rg_sel)
+        self.store.settings["fach_off"] = sorted(off, key=FAECHER.index)
+        self.persist()
 
     def regal_open(self):
         sel = self.rg_list.selection()
@@ -1880,6 +1909,9 @@ class App(tk.Tk):
     def regal_move(self):
         if not self.rg_sel:
             messagebox.showinfo(APP_NAME, "Bitte zuerst links ein Fach anklicken.")
+            return
+        if self.rg_sel in self.store.settings.get("fach_off", []):
+            messagebox.showinfo(APP_NAME, f"Fach {self.rg_sel} ist abgeschaltet. Erst „Fach wieder nutzen“ klicken.")
             return
         d = Dialog(self, f"Spule in Fach {self.rg_sel} legen")
         cands = [s for s in self.store.spools if s.get("remaining_g", 0) > 0 and s.get("fach") != self.rg_sel]
@@ -1908,6 +1940,7 @@ class App(tk.Tk):
         if W < 100 or H < 100:
             return
         cap = int(st.settings.get("fach_capacity", 6))
+        off = set(st.settings.get("fach_off", []))
         q = self.rg_q.get().strip().lower()
         hits = {s.get("fach") for s in st.spools if q and s.get("remaining_g", 0) > 0 and
                 q in f"{spool_label(s)} {s.get('note', '')}".lower()}
@@ -1926,6 +1959,13 @@ class App(tk.Tk):
                 inside = fach_spools(st.spools, f)
                 hit = f in hits
                 outline = p["acc"] if (hit or f == self.rg_sel) else p["border"]
+                if f in off:                                   # abgeschaltet: ausgegraut
+                    cv.create_rectangle(x0, y0, x1, y1, fill=p["bg"], outline=outline if f == self.rg_sel else p["border"],
+                                        width=3 if f == self.rg_sel else 1, stipple="gray50")
+                    cv.create_text(x0 + 8, y0 + 6, text=f, anchor="nw", fill=p["border"], font=("Segoe UI", 10, "bold"))
+                    cv.create_text((x0 + x1) / 2, (y0 + y1) / 2, text="nicht genutzt" + (f"\n⚠ {len(inside)} Spule(n) drin" if inside else ""),
+                                   fill=p["warn"] if inside else p["muted"], font=("Segoe UI", 9), justify="center")
+                    continue
                 cv.create_rectangle(x0, y0, x1, y1, fill=p["card"], outline=outline, width=4 if hit else (3 if f == self.rg_sel else 1))
                 cv.create_text(x0 + 8, y0 + 6, text=f, anchor="nw", fill=p["muted"], font=("Segoe UI", 10, "bold"))
                 n = len(inside)
@@ -1948,6 +1988,7 @@ class App(tk.Tk):
                     cv.create_rectangle(x0 + 8, y1 - 9, x0 + 8 + bw, y1 - 5, fill=p["warn"] if n >= cap else p["acc"], outline="")
         loose = [s for s in st.spools if s.get("remaining_g", 0) > 0 and s.get("fach") not in FAECHER]
         msg = f"{len(loose)} Spule(n) ohne Fach" if loose else "Alle Spulen haben ein Fach"
+        msg += f"   ·   {len(FAECHER) - len(off)} von {len(FAECHER)} Fächern als Lager genutzt"
         if q:
             msg = (f"Gefunden in: {', '.join(sorted(h for h in hits if h))}" if any(hits) else "Nicht im Regal gefunden") + "   ·   " + msg
         cv.create_text(6, H - 4, text=msg, anchor="sw", fill=p["muted"], font=("Segoe UI", 9))
@@ -1957,7 +1998,12 @@ class App(tk.Tk):
             inside = fach_spools(st.spools, self.rg_sel)
             self.rg_title.config(text=f"Fach {self.rg_sel}")
             free = cap - len(inside)
-            self.rg_info.config(text=f"{len(inside)} von {cap} Plätzen belegt · " + (f"{free} frei" if free > 0 else "voll"))
+            if self.rg_sel in off:
+                self.rg_info.config(text="Nicht als Lager genutzt (ausgegraut)." + (" Spulen darin bitte umlegen." if inside else ""))
+                self.rg_toggle.config(text="Fach wieder nutzen")
+            else:
+                self.rg_info.config(text=f"{len(inside)} von {cap} Plätzen belegt · " + (f"{free} frei" if free > 0 else "voll"))
+                self.rg_toggle.config(text="Fach abschalten")
             for sp in inside:
                 self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
                                     values=(spool_label(sp), fmt_g(sp["remaining_g"])))
@@ -2540,6 +2586,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         r[0] += 1
         entry("Warnung unter (g)", "low_threshold_g")
         entry("Spulen pro Kallax-Fach", "fach_capacity")
+        note("Einzelne Fächer abschalten (ausgegraut): im Reiter „Regal“ Fach anklicken → „Fach abschalten“.")
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")

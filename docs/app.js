@@ -61,7 +61,7 @@ function mergeDocs(a, b) {
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
   return { v: 1, spools, history, queue, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
-    min_stock: clone(newer.min_stock || []),
+    min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -73,14 +73,15 @@ function recompute(d) {
 }
 
 // ------------------------------------------------------------------ Zustand
-let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
+let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
+if (!doc.fach_off) doc.fach_off = ["A3", "B3", "C3", "D3"];   // untere Reihe nicht als Lager
 let snap = LS.get("snap", {});
 let snapExtra = LS.get("snapExtra", "");
 const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.get("settings", {}));
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
 let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
-const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || []]);
+const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || []]);
 function takeSnap() {
   snap = {};
   for (const r of [...doc.spools, ...doc.history, ...(doc.queue || [])]) snap[r.uid] = recHash(r);
@@ -150,11 +151,13 @@ const locations = () => byUsage([...new Set(["im Drucker", ...doc.spools.map((s)
 // ------------------------------------------------------------------ Kallax-Regal, Einkauf, Erfolge (wie PC)
 const KCOLS = "ABCD", KROWS = 3;
 const FAECHER = []; for (let r = 1; r <= KROWS; r++) for (const c of KCOLS) FAECHER.push(c + r);
+const fachOff = (f) => (doc.fach_off || []).includes(f);
+const activeFaecher = () => FAECHER.filter((f) => !fachOff(f));
 const fachSpools = (f) => doc.spools.filter((s) => s.fach === f && s.remaining_g > 0);
 function suggestFach(material, exclude) {
   const mat = (material || "").toUpperCase().split(" ")[0];
   let best = null, bs = null;
-  for (const f of FAECHER) {
+  for (const f of activeFaecher()) {
     const inside = fachSpools(f).filter((s) => s !== exclude);
     if (inside.length >= settings.cap) continue;
     const same = inside.filter((s) => mat && (s.material || "").toUpperCase().startsWith(mat)).length;
@@ -335,6 +338,8 @@ function renderRegal() {
   const hits = new Set(doc.spools.filter((s) => s.remaining_g > 0 && match(s)).map((s) => s.fach));
   $("#kgrid").innerHTML = FAECHER.map((f) => {
     const inside = fachSpools(f), n = inside.length, full = n >= settings.cap;
+    if (fachOff(f)) return `<button class="kcell off${ui.fach === f ? " sel" : ""}" data-fach="${f}"><span class="kh">${f}</span>
+      <span class="koff">nicht genutzt${n ? `<br><b class="bad">⚠ ${n} Spule(n) drin</b>` : ""}</span></button>`;
     return `<button class="kcell${hits.has(f) ? " hit" : ""}${ui.fach === f ? " sel" : ""}" data-fach="${f}">
       <span class="kh">${f}<span>${n}/${settings.cap}</span></span>
       <span class="kdots">${inside.map((s) => `<i style="background:${esc(s.color)}"${q && !match(s) ? ' class="dim"' : ""}></i>`).join("")}</span>
@@ -342,14 +347,15 @@ function renderRegal() {
   }).join("");
   const loose = doc.spools.filter((s) => s.remaining_g > 0 && !FAECHER.includes(s.fach)).length;
   const found = [...hits].filter(Boolean).sort();
-  $("#kinfo").textContent = (q ? (found.length ? `Gefunden in: ${found.join(", ")} · ` : "Nicht im Regal gefunden · ") : "") + (loose ? `${loose} Spule(n) ohne Fach` : "Alle Spulen haben ein Fach");
+  $("#kinfo").textContent = (q ? (found.length ? `Gefunden in: ${found.join(", ")} · ` : "Nicht im Regal gefunden · ") : "") + (loose ? `${loose} Spule(n) ohne Fach` : "Alle Spulen haben ein Fach") + ` · ${activeFaecher().length} von ${FAECHER.length} Fächern genutzt`;
   const d = $("#kdetail");
   if (!ui.fach) { d.hidden = true; return; }
   const inside = fachSpools(ui.fach), free = settings.cap - inside.length;
   d.hidden = false;
-  d.innerHTML = `<h2>Fach ${ui.fach}</h2><div class="m">${inside.length} von ${settings.cap} belegt · ${free > 0 ? free + " frei" : "voll"}</div>` +
+  const off = fachOff(ui.fach);
+  d.innerHTML = `<h2>Fach ${ui.fach}</h2><div class="m">${off ? "Nicht als Lager genutzt (ausgegraut)." + (inside.length ? " Spulen darin bitte umlegen." : "") : `${inside.length} von ${settings.cap} belegt · ${free > 0 ? free + " frei" : "voll"}`}</div>` +
     (inside.map((s) => `<div class="row" data-id="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}</div><div class="x">${fmtG(s.remaining_g)}</div></div>`).join("") || `<div class="m" style="margin-top:8px">Leer.</div>`) +
-    `<div class="acts"><button class="btn wide" data-move="${ui.fach}">Spule hierher legen …</button></div>`;
+    `<div class="acts">${off ? "" : `<button class="btn wide" data-move="${ui.fach}">Spule hierher legen …</button>`}<button class="btn wide" data-ftog="${ui.fach}">${off ? "Fach wieder nutzen" : "Fach abschalten"}</button></div>`;
 }
 
 function renderPlan() {
@@ -556,7 +562,7 @@ function editSheet(s) {
     <label class="f">Marke / Hersteller<input id="eB" list="dlB" value="${esc(s.brand)}"></label>${dl("dlB", allBrands())}
     <label class="f">Material<input id="eM" list="dlM" value="${esc(s.material)}"></label>${dl("dlM", byUsage(MATERIALS, "material"))}
     <div class="row2"><label class="f">Farbe (Name)<input id="eC" value="${esc(s.color_name)}"></label><label class="f">Farbmuster<input id="eX" type="color" value="${esc(s.color || "#888888")}"></label></div>
-    <div class="row2"><label class="f">Kallax-Fach<select id="eF"><option value="">–</option>${FAECHER.map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</select></label>
+    <div class="row2"><label class="f">Kallax-Fach<select id="eF"><option value="">–</option>${FAECHER.filter((f) => !fachOff(f) || s.fach === f).map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</select></label>
       <label class="f">&nbsp;<button type="button" class="btn" id="eFs" style="width:100%;margin-top:4px">Fach vorschlagen</button></label></div>
     <label class="f">Lagerort<input id="eL" list="dlL" value="${esc(s.location)}"></label>${dl("dlL", locations())}
     <div class="row2"><label class="f">Düse (°C)<input id="eTn" inputmode="numeric" value="${esc(s.temp_nozzle || "")}"></label><label class="f">Bett (°C)<input id="eTb" inputmode="numeric" value="${esc(s.temp_bed || "")}"></label></div>
@@ -719,6 +725,8 @@ $("#kgrid").addEventListener("click", (e) => { const c = e.target.closest("[data
 $("#kdetail").addEventListener("click", (e) => {
   const r = e.target.closest("[data-id]"); if (r) return spoolSheet(byId(+r.dataset.id));
   const m = e.target.closest("[data-move]"); if (m) moveSheet(m.dataset.move);
+  const t = e.target.closest("[data-ftog]");
+  if (t) { const f = t.dataset.ftog, l = (doc.fach_off ||= []); const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); else l.push(f); l.sort((a, b) => FAECHER.indexOf(a) - FAECHER.indexOf(b)); commit(); }
 });
 $("#qAdd").addEventListener("click", () => doc.spools.length ? useSheet(null, { plan: true }) : toast("Erst eine Spule anlegen"));
 $("#queue").addEventListener("click", (e) => {
