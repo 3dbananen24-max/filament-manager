@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.15"
+APP_VERSION = "4.16"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -88,6 +88,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.16": ["Fehler behoben: „Fach abschalten“ ging beim Regal „3 breit × 4 hoch“ nicht"],
     "4.15": ["Neben dem Kallax-Regal gibt es jetzt den Drucker: die vier Fächer der ACE Pro und den Spulenhalter",
              "Spulen kannst du direkt in den Drucker legen – die alte Spule kommt automatisch zurück in ihr Fach",
              "Beim Buchen aus dem Slicer wird bevorzugt die Spule vorgeschlagen, die gerade im Drucker steckt"],
@@ -2371,8 +2372,12 @@ class App(tk.Tk):
             off.remove(self.rg_sel)
         else:
             off.append(self.rg_sel)
-        self.store.settings["fach_off"] = sorted(off, key=FAECHER.index)
+        # Fächer, die es in der aktuellen Regal-Ausrichtung nicht gibt (z. B. D3 bei „3 breit × 4 hoch“), ans Ende –
+        # vorher ist das Sortieren daran abgestürzt und der Knopf hat scheinbar nichts gemacht.
+        self.store.settings["fach_off"] = sorted(off, key=lambda f: (FAECHER.index(f) if f in FAECHER else 99, f))
         self.persist()
+        self.set_status(f"Fach {self.rg_sel} " + ("abgeschaltet – wird nicht mehr als Lager genutzt." if self.rg_sel in off
+                                                   else "wird wieder als Lager genutzt."))
 
     def regal_open(self):
         sel = self.rg_list.selection()
