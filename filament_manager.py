@@ -35,7 +35,7 @@ from ente import Duck, OUTFITS, unlocked_outfits
 import modelle
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.5"
+APP_VERSION = "4.6"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -76,7 +76,7 @@ DEFAULT_SETTINGS = {
     "inv_name": "", "inv_address": "", "inv_contact": "", "inv_small_business": False, "inv_next": 1,
     "backup_enabled": True, "backup_keep": 14, "backup_last": "",
     "update_check": True, "seen_version": "",
-    "duck_enabled": True, "duck_voice": False, "duck_sound": True, "duck_tips": True, "duck_models": True,
+    "duck_enabled": True, "duck_voice": False, "duck_voice_speed": "Langsam", "duck_sound": True, "duck_tips": True, "duck_models": True,
     "duck_models_folder": "", "duck_outfit": "Automatisch", "duck_sleep_min": 5,
     "model_folders": [], "model_meta": {},
 }
@@ -84,6 +84,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.6": ["Die Ente spricht jetzt langsamer – Tempo einstellbar unter Einstellungen → Die Ente (Langsam, Normal, Schnell)"],
     "4.5": ["Neuer Reiter „Modelle“: deine STL-, 3MF- und OBJ-Dateien mit Vorschaubild bzw. kleiner 3D-Vorschau",
             "„Schon gedruckt“ mit Datum und Spule – wird auch automatisch erkannt, wenn ein Druck so heißt wie die Datei",
             "Schlagwörter wie „Deko“ oder „Ersatzteil“ und Filter danach",
@@ -3529,6 +3530,11 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         head("Die Ente 🦆")
         check("Ente anzeigen (unten im Fenster)", "duck_enabled")
         check("Ente spricht (Windows-Sprachausgabe)", "duck_voice")
+        ttk.Label(f, text="Sprechtempo der Ente").grid(row=r[0], column=0, sticky="w", pady=4)
+        self.s_voice_speed = ttk.Combobox(f, values=["Langsam", "Normal", "Schnell"], state="readonly", width=10)
+        self.s_voice_speed.set(s.get("duck_voice_speed", "Langsam"))
+        self.s_voice_speed.grid(row=r[0], column=1, sticky="w")
+        r[0] += 1
         check("Quak-Geräusch beim Antippen", "duck_sound")
         check("Ab und zu Tipps geben", "duck_tips")
         check("Modelle vorschlagen – schaut, was du dir heruntergeladen hast", "duck_models")
@@ -3886,6 +3892,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         s["custom_brands"] = [b.strip() for b in self.s_brands.get("1.0", "end").splitlines() if b.strip()]
         if hasattr(self, "s_outfit") and self.s_outfit.get():
             s["duck_outfit"] = self.s_outfit.get().split(" (")[0]
+        if hasattr(self, "s_voice_speed") and self.s_voice_speed.get():
+            s["duck_voice_speed"] = self.s_voice_speed.get()
         theme_changed = self.s_theme.get() != s.get("theme")
         s["theme"] = self.s_theme.get()
         self.store.save()

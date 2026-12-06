@@ -239,9 +239,10 @@ class Duck:
         text = _clean_for_speech(text)
         if not text:
             return
+        rate = {"Langsam": "0.8", "Normal": "1.0", "Schnell": "1.2"}.get(self.st.get("duck_voice_speed", "Langsam"), "0.8")
         esc = (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
         ssml = ('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="de-DE">'
-                f'<prosody pitch="x-high" rate="1.1">{esc}</prosody></speak>')
+                f'<prosody pitch="x-high" rate="{rate}">{esc}</prosody></speak>')
         ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
               "try { $v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq 'de-DE' } | Select-Object -First 1; "
               "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } } catch {}; "
