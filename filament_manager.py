@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.13"
+APP_VERSION = "4.14"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -88,6 +88,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.14": ["Fehler behoben: Nach einem Update per Klick kam beim Neustart „Failed to load Python DLL“"],
     "4.13": ["Die Ente hat jetzt eine natürliche, menschliche Stimme (Katja, Amala, Seraphina, Conrad oder Killian) und spricht langsamer",
              "Neues Sprechtempo „Sehr langsam“ und ein Knopf „Probe hören“ in den Einstellungen",
              "Ohne Internet spricht sie mit der Windows-Stimme – jetzt auch dort wirklich langsamer"],
@@ -4047,7 +4048,11 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                          f'start "" "{exe}"\r\ndel "%~f0"\r\n')
             self.store.save()
             import subprocess
-            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)
+            # Wichtig: Die neue EXE darf die PyInstaller-Variablen dieses Prozesses nicht erben – sonst sucht sie
+            # ihre python312.dll im alten Temp-Ordner, der beim Beenden gelöscht wird („Failed to load Python DLL“).
+            env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEIPASS"))}
+            env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+            subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, env=env)
             self.destroy()
 
         threading.Thread(target=run, daemon=True).start()
