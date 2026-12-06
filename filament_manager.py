@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.9"
+APP_VERSION = "4.10"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -87,6 +87,7 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.10": ["Handy-App: zeigt jetzt unter „Mehr“ die Version an, und das Kallax-Regal lässt sich auch dort umstellen"],
     "4.9": ["Kallax-Regal kann jetzt auch hochkant stehen (3 breit × 4 hoch) – einstellbar unter Einstellungen, gilt auch in der Handy-App"],
     "4.8": ["🎄 Filament-Adventskalender: vom 1. bis 24. Dezember schlägt dir die Ente jeden Tag ein kleines Weihnachtsmodell vor",
             "Sie sucht die passende Spule aus – am liebsten eine, deren Rest du damit aufbrauchen kannst"],

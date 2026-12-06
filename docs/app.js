@@ -75,6 +75,8 @@ function recompute(d) {
   }
 }
 
+const APP_VERSION = "4.10";
+
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
 if (!doc.fach_off) doc.fach_off = ["A3", "B3", "C3", "D3"];   // untere Reihe nicht als Lager
@@ -449,6 +451,8 @@ function renderStats() {
 
 function renderMore() {
   $("#acct").innerHTML = auth ? `Angemeldet als <b>${esc(auth.email || "")}</b>` : "";
+  $("#sKallax").value = doc.kallax_layout === "hoch" ? "hoch" : "quer";
+  $("#appVer").textContent = `Filament-Manager ${APP_VERSION} 🦆`;
   $("#sCap").value = settings.cap; $("#sW").value = settings.watts; $("#sKwh").value = String(settings.kwh).replace(".", ","); $("#sLow").value = settings.low;
 }
 
@@ -758,6 +762,11 @@ window.addEventListener("hashchange", () => { openFromHash(); openImport(); });
 $("#fab").addEventListener("click", () => editSheet(null));
 $("#sync").addEventListener("click", () => sync());
 $("#bSync").addEventListener("click", () => sync());
+$("#sKallax").addEventListener("change", (e) => {
+  doc.kallax_layout = e.target.value; commit(); render();
+  const lost = doc.spools.filter((s) => s.remaining_g > 0 && s.fach && !FAECHER.includes(s.fach)).length;
+  if (lost) alert(`Regal umgestellt. ${lost} Spule(n) liegen jetzt in einem Fach, das es nicht mehr gibt – die bitte neu einsortieren.`);
+});
 $("#bLogout").addEventListener("click", logout);
 for (const [id, k] of [["#sW", "watts"], ["#sKwh", "kwh"], ["#sLow", "low"], ["#sCap", "cap"]])
   $(id).addEventListener("change", (e) => { const v = num(e.target.value); if (v != null) { settings[k] = v; LS.set("settings", settings); render(); } });
