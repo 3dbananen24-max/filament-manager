@@ -75,7 +75,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.10";
+const APP_VERSION = "4.15";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -163,6 +163,24 @@ function setKallax() {
   const g = document.getElementById("kgrid"); if (g) g.style.gridTemplateColumns = `repeat(${KCOLS.length},minmax(0,1fr))`;
 }
 setKallax();
+const PRINTER_SLOTS = ["ACE 1", "ACE 2", "ACE 3", "ACE 4", "Halter"];
+const isSlot = (f) => PRINTER_SLOTS.includes(f);
+const slotTitle = (f) => f === "Halter" ? "Spulenhalter am Drucker" : isSlot(f) ? `ACE Pro – Fach ${f.slice(-1)}` : `Fach ${f}`;
+function toShelf(s) {
+  const p = s.fach_prev;
+  s.fach = p && FAECHER.includes(p) && !fachOff(p) && fachSpools(p).length < settings.cap ? p : (suggestFach(s.material, s) || "");
+  return s.fach;
+}
+function placeSpool(s, place) {               // am Drucker passt nur eine Spule – die alte kommt zurück ins Regal
+  const old = s.fach || "";
+  if (place === old) return null;
+  if (isSlot(place) && old && !isSlot(old)) s.fach_prev = old;
+  s.fach = place;
+  if (!isSlot(place)) return null;
+  const back = doc.spools.find((o) => o !== s && o.fach === place && o.remaining_g > 0);
+  if (back) toShelf(back);
+  return back || null;
+}
 const fachOff = (f) => (doc.fach_off || []).includes(f);
 const activeFaecher = () => FAECHER.filter((f) => !fachOff(f));
 const fachSpools = (f) => doc.spools.filter((s) => s.fach === f && s.remaining_g > 0);
@@ -359,13 +377,26 @@ function renderRegal() {
       <span class="kdots">${inside.map((s) => `<i style="background:${esc(s.color)}"${q && !match(s) ? ' class="dim"' : ""}></i>`).join("")}</span>
       <span class="kbar"><b class="${full ? "full" : ""}" style="width:${Math.min(100, (100 * n) / settings.cap)}%"></b></span></button>`;
   }).join("");
-  const loose = doc.spools.filter((s) => s.remaining_g > 0 && !FAECHER.includes(s.fach)).length;
+  $("#kprint").innerHTML = `<div class="ptitle">Am Drucker · ACE Pro & Halter</div>` + PRINTER_SLOTS.map((f) => {
+    const sp = fachSpools(f)[0];
+    return `<button class="kcell${sp ? "" : " empty"}${hits.has(f) ? " hit" : ""}${ui.fach === f ? " sel" : ""}" data-fach="${f}">
+      <span class="kh">${f === "Halter" ? "Halter" : f.slice(-1)}</span>
+      <span class="kdots">${sp ? `<i style="background:${esc(sp.color)}"${q && !match(sp) ? ' class="dim"' : ""}></i>` : '<small class="m">frei</small>'}</span></button>`;
+  }).join("");
+  const loose = doc.spools.filter((s) => s.remaining_g > 0 && !FAECHER.includes(s.fach) && !isSlot(s.fach)).length;
   const found = [...hits].filter(Boolean).sort();
   $("#kinfo").textContent = (q ? (found.length ? `Gefunden in: ${found.join(", ")} · ` : "Nicht im Regal gefunden · ") : "") + (loose ? `${loose} Spule(n) ohne Fach` : "Alle Spulen haben ein Fach") + ` · ${activeFaecher().length} von ${FAECHER.length} Fächern genutzt`;
   const d = $("#kdetail");
   if (!ui.fach) { d.hidden = true; return; }
-  const inside = fachSpools(ui.fach), free = settings.cap - inside.length;
   d.hidden = false;
+  if (isSlot(ui.fach)) {
+    const sp = fachSpools(ui.fach)[0];
+    d.innerHTML = `<h2>${esc(slotTitle(ui.fach))}</h2><div class="m">${sp ? "Steckt gerade drin" + (sp.fach_prev ? ` · kam aus Fach ${esc(sp.fach_prev)}` : "") : "Frei"}</div>` +
+      (sp ? `<div class="row" data-id="${sp.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(sp.color)}"></span><div>${esc(label(sp))}</div><div class="x">${fmtG(sp.remaining_g)}</div></div>` : "") +
+      `<div class="acts"><button class="btn wide" data-move="${ui.fach}">${sp ? "Andere Spule einlegen …" : "Spule einlegen …"}</button>${sp ? `<button class="btn wide" data-back="${sp.id}">Zurück ins Regal</button>` : ""}</div>`;
+    return;
+  }
+  const inside = fachSpools(ui.fach), free = settings.cap - inside.length;
   const off = fachOff(ui.fach);
   d.innerHTML = `<h2>Fach ${ui.fach}</h2><div class="m">${off ? "Nicht als Lager genutzt (ausgegraut)." + (inside.length ? " Spulen darin bitte umlegen." : "") : `${inside.length} von ${settings.cap} belegt · ${free > 0 ? free + " frei" : "voll"}`}</div>` +
     (inside.map((s) => `<div class="row" data-id="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}</div><div class="x">${fmtG(s.remaining_g)}</div></div>`).join("") || `<div class="m" style="margin-top:8px">Leer.</div>`) +
@@ -578,7 +609,7 @@ function editSheet(s) {
     <label class="f">Marke / Hersteller<input id="eB" list="dlB" value="${esc(s.brand)}"></label>${dl("dlB", allBrands())}
     <label class="f">Material<input id="eM" list="dlM" value="${esc(s.material)}"></label>${dl("dlM", byUsage(MATERIALS, "material"))}
     <div class="row2"><label class="f">Farbe (Name)<input id="eC" value="${esc(s.color_name)}"></label><label class="f">Farbmuster<input id="eX" type="color" value="${esc(s.color || "#888888")}"></label></div>
-    <div class="row2"><label class="f">Kallax-Fach<select id="eF"><option value="">–</option>${FAECHER.filter((f) => !fachOff(f) || s.fach === f).map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</select></label>
+    <div class="row2"><label class="f">Fach<select id="eF"><option value="">–</option>${FAECHER.filter((f) => !fachOff(f) || s.fach === f).map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}<optgroup label="Am Drucker">${PRINTER_SLOTS.map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</optgroup></select></label>
       <label class="f">&nbsp;<button type="button" class="btn" id="eFs" style="width:100%;margin-top:4px">Fach vorschlagen</button></label></div>
     <label class="f">Lagerort<input id="eL" list="dlL" value="${esc(s.location)}"></label>${dl("dlL", locations())}
     <div class="row2"><label class="f">Düse (°C)<input id="eTn" inputmode="numeric" value="${esc(s.temp_nozzle || "")}"></label><label class="f">Bett (°C)<input id="eTb" inputmode="numeric" value="${esc(s.temp_bed || "")}"></label></div>
@@ -644,10 +675,12 @@ function editSheet(s) {
     const wasSealed = !!s.sealed;
     Object.assign(s, { brand, material: $("#eM").value.trim(), color_name: $("#eC").value.trim(), color: $("#eX").value,
       location: $("#eL").value.trim(), net_g: net, empty_g: num($("#eE").value, 0), price: num($("#eP").value, 0),
-      note: $("#eO").value.trim(), sealed: $("#eS").checked, fach: $("#eF").value,
+      note: $("#eO").value.trim(), sealed: $("#eS").checked,
       temp_nozzle: num($("#eTn").value, 0), temp_bed: num($("#eTb").value, 0) });
     if (wasSealed && !s.sealed) s.opened = today();
     if (isNew) { Object.assign(s, { id: nextId(), uid: newUid(), added: today(), opened: "", diameter: s.diameter || 1.75 }); setRest(s, rest); doc.spools.push(s); }
+    const back = placeSpool(s, $("#eF").value);
+    if (back) toast(`${label(back)} liegt wieder in ${back.fach || "keinem Fach"}`);
     else if (Math.abs(rest - s.remaining_g) > 0.05) setRest(s, rest);
     remember(s); closeSheet(); commit(); toast(isNew ? `Spule #${s.id} angelegt` : "Gespeichert");
   };
@@ -721,9 +754,9 @@ function openFromHash() {
   if (sp) { pendingSpool = null; go("lager"); spoolSheet(sp); }
 }
 function moveSheet(f) {
-  const c = doc.spools.filter((s) => s.remaining_g > 0 && s.fach !== f);
-  openSheet(`<h3>Spule in Fach ${f} legen</h3>${c.map((s) => `<div class="row" data-mv="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}<br><small class="m">${s.fach ? "jetzt in " + s.fach : "ohne Fach"}</small></div></div>`).join("") || '<div class="m">Keine Spulen.</div>'}`);
-  $("#sheet").onclick = (e) => { const r = e.target.closest("[data-mv]"); if (r) { byId(+r.dataset.mv).fach = f; closeSheet(); commit(); toast(`In Fach ${f} gelegt`); } };
+  const c = doc.spools.filter((s) => s.remaining_g > 0 && s.fach !== f && !s.ordered);
+  openSheet(`<h3>Spule in ${isSlot(f) ? esc(slotTitle(f)) : "Fach " + f} legen</h3>${c.map((s) => `<div class="row" data-mv="${s.id}"><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s.color)}"></span><div>${esc(label(s))}<br><small class="m">${s.fach ? "jetzt in " + s.fach : "ohne Fach"}</small></div></div>`).join("") || '<div class="m">Keine Spulen.</div>'}`);
+  $("#sheet").onclick = (e) => { const r = e.target.closest("[data-mv]"); if (r) { const back = placeSpool(byId(+r.dataset.mv), f); closeSheet(); commit(); toast(back ? `Eingelegt – ${label(back)} liegt wieder in ${back.fach || "keinem Fach"}` : isSlot(f) ? "Eingelegt" : `In Fach ${f} gelegt`); } };
 }
 
 // ------------------------------------------------------------------ Ereignisse
@@ -737,10 +770,11 @@ $("#hist").addEventListener("click", (e) => {
 });
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.v)));
 $("#rq").addEventListener("input", (e) => { ui.rq = e.target.value; renderRegal(); });
-$("#kgrid").addEventListener("click", (e) => { const c = e.target.closest("[data-fach]"); if (c) { ui.fach = ui.fach === c.dataset.fach ? null : c.dataset.fach; renderRegal(); } });
+for (const id of ["#kgrid", "#kprint"]) $(id).addEventListener("click", (e) => { const c = e.target.closest("[data-fach]"); if (c) { ui.fach = ui.fach === c.dataset.fach ? null : c.dataset.fach; renderRegal(); } });
 $("#kdetail").addEventListener("click", (e) => {
   const r = e.target.closest("[data-id]"); if (r) return spoolSheet(byId(+r.dataset.id));
   const m = e.target.closest("[data-move]"); if (m) moveSheet(m.dataset.move);
+  const bk = e.target.closest("[data-back]"); if (bk) { const s = byId(+bk.dataset.back), f = toShelf(s); commit(); toast(f ? `Zurück in Fach ${f}` : "Kein Fach frei"); return; }
   const t = e.target.closest("[data-ftog]");
   if (t) { const f = t.dataset.ftog, l = (doc.fach_off ||= []); const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); else l.push(f); l.sort((a, b) => FAECHER.indexOf(a) - FAECHER.indexOf(b)); commit(); }
 });

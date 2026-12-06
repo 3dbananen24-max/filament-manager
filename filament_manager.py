@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.14"
+APP_VERSION = "4.15"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -88,6 +88,9 @@ DEFAULT_SETTINGS = {
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.15": ["Neben dem Kallax-Regal gibt es jetzt den Drucker: die vier Fächer der ACE Pro und den Spulenhalter",
+             "Spulen kannst du direkt in den Drucker legen – die alte Spule kommt automatisch zurück in ihr Fach",
+             "Beim Buchen aus dem Slicer wird bevorzugt die Spule vorgeschlagen, die gerade im Drucker steckt"],
     "4.14": ["Fehler behoben: Nach einem Update per Klick kam beim Neustart „Failed to load Python DLL“"],
     "4.13": ["Die Ente hat jetzt eine natürliche, menschliche Stimme (Katja, Amala, Seraphina, Conrad oder Killian) und spricht langsamer",
              "Neues Sprechtempo „Sehr langsam“ und ein Knopf „Probe hören“ in den Einstellungen",
@@ -362,6 +365,52 @@ def set_kallax(layout):
     global KALLAX_COLS, KALLAX_ROWS
     KALLAX_COLS, KALLAX_ROWS = KALLAX_LAYOUTS.get(layout, KALLAX_LAYOUTS["quer"])
     FAECHER[:] = [f"{c}{r}" for r in range(1, KALLAX_ROWS + 1) for c in KALLAX_COLS]
+
+
+# Plätze direkt am Drucker (Kobra 4 Combo): vier Fächer in der ACE Pro + der Spulenhalter oben
+PRINTER_SLOTS = ["ACE 1", "ACE 2", "ACE 3", "ACE 4", "Halter"]
+
+
+def is_printer_slot(f):
+    return f in PRINTER_SLOTS
+
+
+def slot_title(f):
+    return "Spulenhalter am Drucker" if f == "Halter" else f"ACE Pro – Fach {f[-1]}" if is_printer_slot(f) else f"Fach {f}"
+
+
+def place_spool(store, s, place):
+    """Spule an einen Platz legen. Am Drucker passt nur eine Spule pro Platz –
+    die Spule, die dort lag, kommt zurück in ihr altes Kallax-Fach (oder ein freies)."""
+    old = s.get("fach", "")
+    if place == old:
+        return None
+    if is_printer_slot(place) and old and not is_printer_slot(old):
+        s["fach_prev"] = old
+    s["fach"] = place
+    back = None
+    if is_printer_slot(place):
+        for o in store.spools:
+            if o is not s and o.get("fach") == place and o.get("remaining_g", 0) > 0:
+                back = o
+                prev = o.get("fach_prev", "")
+                cap = int(store.settings.get("fach_capacity", 6))
+                if prev in FAECHER and prev not in store.settings.get("fach_off", []) and len(fach_spools(store.spools, prev)) < cap:
+                    o["fach"] = prev
+                else:
+                    o["fach"] = suggest_fach(store.spools, o.get("material"), cap, o, store.settings.get("fach_off")) or ""
+    return back
+
+
+def to_shelf(store, s):
+    """Spule vom Drucker zurück ins Regal."""
+    cap = int(store.settings.get("fach_capacity", 6))
+    prev = s.get("fach_prev", "")
+    if prev in FAECHER and prev not in store.settings.get("fach_off", []) and len(fach_spools(store.spools, prev)) < cap:
+        s["fach"] = prev
+    else:
+        s["fach"] = suggest_fach(store.spools, s.get("material"), cap, s, store.settings.get("fach_off")) or ""
+    return s["fach"]
 
 
 def fach_spools(spools, fach):
@@ -827,6 +876,8 @@ def suggest_spool(spools, info, fallback=None):
             sc += 4 if dist < 40 else 2 if dist < 90 else 0
         if "drucker" in s.get("location", "").lower():
             sc += 1
+        if is_printer_slot(s.get("fach", "")):
+            sc += 2            # steckt gerade am Drucker → sehr wahrscheinlich die benutzte Spule
         if s.get("remaining_g", 0) >= info.get("grams", 0):
             sc += 0.5
         if s.get("sealed"):
@@ -1232,16 +1283,16 @@ class SpoolDialog(Dialog):
         ttk.Label(tf, text=" °C Bett").pack(side="left")
         self.field("Drucktemperatur", widget=tf)
         ff = ttk.Frame(self.body)
-        fvals = active_faecher(st.settings.get("fach_off"))
+        fvals = active_faecher(st.settings.get("fach_off")) + PRINTER_SLOTS
         if s.get("fach") and s["fach"] not in fvals:
             fvals = fvals + [s["fach"]]
-        self.c_fach = ttk.Combobox(ff, values=["–"] + fvals, width=6, state="readonly")
+        self.c_fach = ttk.Combobox(ff, values=["–"] + fvals, width=8, state="readonly")
         self.c_fach.set(s.get("fach") or "–")
         self.c_fach.pack(side="left")
         ttk.Button(ff, text="Fach vorschlagen", command=self.suggest).pack(side="left", padx=8)
         self.fach_hint = ttk.Label(ff, text="", style="Muted.TLabel")
         self.fach_hint.pack(side="left")
-        self.field("Kallax-Fach (A–D, 1–3)", widget=ff)
+        self.field("Fach (Kallax oder Drucker)", widget=ff)
         self.editing = spool
         if self.is_new and not s.get("fach"):
             self.after(50, self.suggest)
@@ -1960,12 +2011,17 @@ class App(tk.Tk):
             rest = r.pop("remaining_g")
             r.update(id=self.store.new_id(), added=today(), uid=new_uid())
             self.store.set_rest(r, rest)
+            place, r["fach"] = r.get("fach", ""), ""
             self.store.spools.append(r)
+            back = place_spool(self.store, r, place)
             remember(self.store, r)
             self.persist()
             self.set_status(f"Spule {spool_label(r)} angelegt.")
             if r.get("ordered"):
                 self.duck.say("Bestellt! Ich sag Bescheid, wenn du sie als angekommen markierst. 📦", 5)
+            elif is_printer_slot(r.get("fach", "")):
+                self.duck.say(f"Die neue Spule steckt jetzt im {slot_title(r['fach'])}. 🦆" +
+                              (f" {spool_label(back)} hab ich zurück in Fach {back.get('fach') or '?'} gelegt." if back else ""), 6)
             elif r.get("fach"):
                 self.duck.say(f"Ab ins Fach {r['fach']} mit der neuen Spule! 🦆", 5)
 
@@ -1980,12 +2036,16 @@ class App(tk.Tk):
                     r["added"] = today()          # gerade angekommen
                 changed = any(s.get(k) != r.get(k) for k in ("brand", "material", "price", "location", "color_name", "color", "temp_nozzle", "temp_bed", "shop_url"))
                 rest = r.pop("remaining_g")
+                place = r.pop("fach", s.get("fach", ""))
                 s.update(r)
+                back = place_spool(self.store, s, place)
                 if abs(rest - s.get("remaining_g", 0)) > 0.05:
                     self.store.set_rest(s, rest)
                 if changed:
                     remember(self.store, s)
                 self.persist()
+                if back:
+                    self.set_status(f"{spool_label(back)} war am Drucker – liegt jetzt wieder in Fach {back.get('fach') or '(ohne Fach)'}.")
 
     def dup_spool(self):
         s = self.selected()
@@ -2124,9 +2184,9 @@ class App(tk.Tk):
                   "net_g": net, "price": num(col(r, "preis"), 0) or 0, "empty_g": num(col(r, "leer"), 150) or 150,
                   "temp_nozzle": num(col(r, "düse", "duese", "nozzle"), 0) or 0, "temp_bed": num(col(r, "bett", "bed"), 0) or 0,
                   "sealed": col(r, "eingeschwei", "versiegelt").lower() in ("ja", "j", "yes", "1", "x", "true"),
-                  "fach": col(r, "fach").upper(), "location": col(r, "lagerort", "ort"), "note": col(r, "notiz"),
+                  "fach": next((x for x in PRINTER_SLOTS if x.upper() == col(r, "fach").upper()), col(r, "fach").upper()), "location": col(r, "lagerort", "ort"), "note": col(r, "notiz"),
                   "diameter": 1.75, "dried": "", "opened": "", "added": today(), "id": st.new_id(), "uid": new_uid()}
-            if sp["fach"] not in FAECHER:
+            if sp["fach"] not in FAECHER and sp["fach"] not in [x.upper() for x in PRINTER_SLOTS]:
                 sp["fach"] = suggest_fach(st.spools + made, sp["material"], cap, off=st.settings.get("fach_off")) or ""
             st.set_rest(sp, num(col(r, "rest"), net) if col(r, "rest") else net)
             made.append(sp)
@@ -2250,7 +2310,7 @@ class App(tk.Tk):
         self.tab_regal = f
         top = ttk.Frame(f)
         top.pack(fill="x", pady=(0, 8))
-        ttk.Label(top, text="Kallax-Regal", style="H2.TLabel").pack(side="left")
+        ttk.Label(top, text="Kallax-Regal & Drucker", style="H2.TLabel").pack(side="left")
         self.rg_q = tk.StringVar()
         self.rg_q.trace_add("write", lambda *_: self.draw_regal())
         ttk.Entry(top, textvariable=self.rg_q, width=26).pack(side="right")
@@ -2297,6 +2357,15 @@ class App(tk.Tk):
         if not self.rg_sel:
             messagebox.showinfo(APP_NAME, "Bitte zuerst links ein Fach anklicken.")
             return
+        if is_printer_slot(self.rg_sel):                 # am Drucker: Spule zurück ins Regal
+            inside = fach_spools(self.store.spools, self.rg_sel)
+            if not inside:
+                self.set_status(f"{slot_title(self.rg_sel)} ist schon leer.")
+                return
+            f = to_shelf(self.store, inside[0])
+            self.persist()
+            self.set_status(f"{spool_label(inside[0])} liegt wieder im Regal" + (f" – Fach {f}." if f else " (kein Fach frei)."))
+            return
         off = list(self.store.settings.get("fach_off", []))
         if self.rg_sel in off:
             off.remove(self.rg_sel)
@@ -2319,8 +2388,15 @@ class App(tk.Tk):
         if self.rg_sel in self.store.settings.get("fach_off", []):
             messagebox.showinfo(APP_NAME, f"Fach {self.rg_sel} ist abgeschaltet. Erst „Fach wieder nutzen“ klicken.")
             return
-        d = Dialog(self, f"Spule in Fach {self.rg_sel} legen")
-        cands = [s for s in self.store.spools if s.get("remaining_g", 0) > 0 and s.get("fach") != self.rg_sel]
+        d = Dialog(self, f"Spule in {slot_title(self.rg_sel)} legen" if is_printer_slot(self.rg_sel) else f"Spule in Fach {self.rg_sel} legen")
+        cands = [s for s in self.store.spools if s.get("remaining_g", 0) > 0 and s.get("fach") != self.rg_sel and not s.get("ordered")]
+        if is_printer_slot(self.rg_sel):                 # am Drucker zuerst die passenden Fächer nicht verstecken: alle zeigen
+            cands.sort(key=lambda s: (s.get("color_name", "").lower(), s["id"]))
+            busy = fach_spools(self.store.spools, self.rg_sel)
+            if busy:
+                ttk.Label(d.body, text=f"Gerade drin: {spool_label(busy[0])} – die kommt zurück ins Regal.",
+                          style="Muted.TLabel").grid(row=d.row, column=0, columnspan=2, sticky="w", pady=(0, 6))
+                d.row += 1
         cb = ttk.Combobox(d.body, state="readonly", width=44,
                           values=[f"{spool_label(s)}  ({s.get('fach') or 'ohne Fach'})" for s in cands])
         d.field("Spule", widget=cb)
@@ -2328,13 +2404,16 @@ class App(tk.Tk):
         def ok():
             i = cb.current()
             if 0 <= i < len(cands):
-                cands[i]["fach"] = self.rg_sel
+                d.back = place_spool(self.store, cands[i], self.rg_sel)
                 d.result = True
             d.destroy()
         d.ok = ok
+        d.back = None
         d.buttons("Hierher legen")
         if d.show():
             self.persist()
+            if d.back:
+                self.set_status(f"{spool_label(d.back)} liegt wieder im Regal – Fach {d.back.get('fach') or '(ohne Fach)'}.")
 
     def draw_regal(self):
         if not hasattr(self, "rg_cv"):
@@ -2351,11 +2430,14 @@ class App(tk.Tk):
         hits = {s.get("fach") for s in st.spools if q and s.get("remaining_g", 0) > 0 and
                 q in f"{spool_label(s)} {s.get('note', '')}".lower()}
         pad, frame = 10, 14
+        PW = max(180, min(290, W * 0.34))               # Platz rechts für den Drucker
+        KW = W - PW - 16
         nc, nr = len(KALLAX_COLS), KALLAX_ROWS
-        cw = (W - 2 * frame - pad * (nc - 1)) / nc
+        cw = (KW - 2 * frame - pad * (nc - 1)) / nc
         ch = (H - 2 * frame - pad * (nr - 1) - 18) / nr
-        cv.create_rectangle(2, 2, W - 2, H - 20, fill="#f2efe9" if p is PALETTES["Hell"] else "#2a2723", outline="")
+        cv.create_rectangle(2, 2, KW - 2, H - 20, fill="#f2efe9" if p is PALETTES["Hell"] else "#2a2723", outline="")
         self.rg_cells = {}
+        self.draw_printer(cv, KW + 16, 2, W - 2, H - 20, q, hits)
         for ri in range(KALLAX_ROWS):
             for ci, col in enumerate(KALLAX_COLS):
                 f = f"{col}{ri + 1}"
@@ -2393,7 +2475,8 @@ class App(tk.Tk):
                 cv.create_rectangle(x0 + 8, y1 - 9, x1 - 8, y1 - 5, fill=p["border"], outline="")
                 if bw:
                     cv.create_rectangle(x0 + 8, y1 - 9, x0 + 8 + bw, y1 - 5, fill=p["warn"] if n >= cap else p["acc"], outline="")
-        loose = [s for s in st.spools if s.get("remaining_g", 0) > 0 and s.get("fach") not in FAECHER]
+        loose = [s for s in st.spools if s.get("remaining_g", 0) > 0 and s.get("fach") not in FAECHER
+                 and not is_printer_slot(s.get("fach", ""))]
         msg = f"{len(loose)} Spule(n) ohne Fach" if loose else "Alle Spulen haben ein Fach"
         msg += f"   ·   {len(FAECHER) - len(off)} von {len(FAECHER)} Fächern als Lager genutzt"
         if q:
@@ -2401,7 +2484,16 @@ class App(tk.Tk):
         cv.create_text(6, H - 4, text=msg, anchor="sw", fill=p["muted"], font=("Segoe UI", 9))
         # Seitenleiste
         self.rg_list.delete(*self.rg_list.get_children())
-        if self.rg_sel:
+        if self.rg_sel and is_printer_slot(self.rg_sel):
+            inside = fach_spools(st.spools, self.rg_sel)
+            self.rg_title.config(text=slot_title(self.rg_sel))
+            self.rg_info.config(text=(f"Steckt gerade: {spool_label(inside[0])}" + (f"\nKam aus Fach {inside[0]['fach_prev']}"
+                                       if inside[0].get("fach_prev") else "")) if inside else "Frei – mit „Spule hierher legen“ einlegen.")
+            self.rg_toggle.config(text="Zurück ins Regal")
+            for sp in inside:
+                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
+                                    values=(spool_label(sp), fmt_g(sp["remaining_g"])))
+        elif self.rg_sel:
             inside = fach_spools(st.spools, self.rg_sel)
             self.rg_title.config(text=f"Fach {self.rg_sel}")
             free = cap - len(inside)
@@ -2414,6 +2506,57 @@ class App(tk.Tk):
             for sp in inside:
                 self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
                                     values=(spool_label(sp), fmt_g(sp["remaining_g"])))
+
+
+    def draw_printer(self, cv, x0, y0, x1, y1, q, hits):
+        """Rechts neben dem Kallax: Kobra 4 mit ACE Pro (4 Fächer) oben drauf und dem Spulenhalter."""
+        p, st = self.pal, self.store
+        W = x1 - x0
+        cv.create_text(x0 + W / 2, y0 + 10, text="Am Drucker", fill=p["muted"], font=("Segoe UI", 10, "bold"))
+
+        def slot(f, sx0, sy0, sx1, sy1, label):
+            self.rg_cells[f] = (sx0, sy0, sx1, sy1)
+            inside = fach_spools(st.spools, f)
+            sel, hit = f == self.rg_sel, f in hits
+            cv.create_rectangle(sx0, sy0, sx1, sy1, fill=p["card"], outline=p["acc"] if (sel or hit) else p["border"],
+                                width=4 if hit else 3 if sel else 1)
+            cv.create_text((sx0 + sx1) / 2, sy0 + 9, text=label, fill=p["muted"], font=("Segoe UI", 8, "bold"))
+            r = max(8, min((sx1 - sx0) / 2 - 6, (sy1 - sy0) / 2 - 14))
+            cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2 + 6
+            if inside:
+                sp = inside[0]
+                dim = q and not (q in f"{spool_label(sp)} {sp.get('note', '')}".lower())
+                cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=sp.get("color", "#888"),
+                               outline=p["border"] if dim else p["ink"], width=1 if dim else 2, stipple="gray25" if dim else "")
+                cv.create_oval(cx - r / 3, cy - r / 3, cx + r / 3, cy + r / 3, fill=p["card"], outline="")
+            else:
+                cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=p["border"], dash=(3, 3))
+                cv.create_text(cx, cy, text="frei", fill=p["muted"], font=("Segoe UI", 8))
+
+        # ACE Pro oben
+        top = y0 + 24
+        ace_h = min(170, (y1 - top) * 0.42)
+        cv.create_rectangle(x0, top, x1, top + ace_h, fill="#3a3f47" if p is PALETTES["Hell"] else "#4a505a", outline="")
+        cv.create_text(x0 + 8, top + 4, text="ACE Pro", anchor="nw", fill="#e5e7eb", font=("Segoe UI", 8, "bold"))
+        sw = (W - 10 - 3 * 6) / 4
+        for i in range(4):
+            sx = x0 + 5 + i * (sw + 6)
+            slot(f"ACE {i + 1}", sx, top + 18, sx + sw, top + ace_h - 5, str(i + 1))
+        # Drucker
+        pt = top + ace_h + 8
+        hw = min(W * 0.36, 90)                          # Halter rechts
+        bx1 = x1 - hw - 8
+        pb = min(y1 - 4, pt + (bx1 - x0) * 1.2)
+        cv.create_rectangle(x0, pt, bx1, pb, fill=p["head"], outline=p["border"], width=2)
+        cv.create_rectangle(x0 + 8, pt + 10, bx1 - 8, pb - 26, fill=p["bg"], outline=p["border"])
+        cv.create_line(x0 + 8, pt + 26, bx1 - 8, pt + 26, fill=p["border"], width=3)          # X-Achse
+        mx = (x0 + bx1) / 2
+        cv.create_rectangle(mx - 9, pt + 19, mx + 9, pt + 37, fill=p["acc"], outline="")        # Druckkopf
+        cv.create_rectangle(x0 + 16, pb - 36, bx1 - 16, pb - 30, fill=p["border"], outline="")  # Druckbett
+        h, prog = (self.duck.live_print() if hasattr(self, "duck") else (None, 0))
+        cv.create_text(mx, pb - 13, text=(f"druckt · {int(prog * 100)} %" if h and prog < 1 else "Kobra 4"),
+                       fill=p["acc"] if h and prog < 1 else p["muted"], font=("Segoe UI", 8, "bold"))
+        slot("Halter", x1 - hw, pt, x1, pt + min(hw + 22, pb - pt), "Halter")
 
     # ---------- Tab: Planen (Druckwarteschlange + Einkaufsliste)
     def build_plan(self):
@@ -4146,7 +4289,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             if lay != s.get("kallax_layout", "quer"):
                 s["kallax_layout"] = lay
                 set_kallax(lay)
-                lost = sum(1 for sp in self.store.spools if sp.get("fach") and sp["fach"] not in FAECHER and sp.get("remaining_g", 0) > 0)
+                lost = sum(1 for sp in self.store.spools if sp.get("fach") and sp["fach"] not in FAECHER
+                           and not is_printer_slot(sp["fach"]) and sp.get("remaining_g", 0) > 0)
                 kallax_msg = (f" Regal umgestellt. {lost} Spule(n) liegen jetzt in einem Fach, das es nicht mehr gibt – "
                               "die bitte neu einsortieren." if lost else " Regal umgestellt.")
         theme_changed = self.s_theme.get() != s.get("theme")
@@ -4176,7 +4320,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             "id": lambda s: s["id"], "farbe": lambda s: s.get("color_name", "").lower(),
             "material": lambda s: s.get("material", ""), "hersteller": lambda s: s.get("brand", "").lower(),
             "ort": lambda s: s.get("location", "").lower(), "rest": lambda s: s["remaining_g"],
-            "fach": lambda s: (FAECHER.index(s["fach"]) if s.get("fach") in FAECHER else 99),
+            "fach": lambda s: (FAECHER.index(s["fach"]) if s.get("fach") in FAECHER else
+                               50 + PRINTER_SLOTS.index(s["fach"]) if is_printer_slot(s.get("fach", "")) else 99),
             "temp": lambda s: s.get("temp_nozzle") or 0,
             "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: -1 if s.get("sealed") else dry_status(s, st.settings)[0],
             "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(),

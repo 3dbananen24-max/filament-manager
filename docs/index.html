@@ -98,6 +98,9 @@ input[type=color]{height:46px;padding:4px!important}
 .err{color:#dc2626;font-size:14px;margin-top:10px}
 .kgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:light-dark(#efe9df,#2a2723);padding:8px;border-radius:14px}
 .kcell{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 6px 8px;min-height:92px;display:flex;flex-direction:column;text-align:left}
+.kprint{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 1.1fr;gap:6px;margin-top:8px;background:#3a3f47;padding:8px;border-radius:14px}
+.kprint .kh{color:#cbd5e1}.kprint .kcell{min-height:74px}.kprint .kcell.empty .kdots{opacity:.6}
+.kprint .ptitle{grid-column:1/-1;color:#e5e7eb;font-size:12px;font-weight:700}
 .kcell.sel{border:2px solid var(--orange)}.kcell.hit{border:3px solid var(--orange);box-shadow:0 0 0 3px rgba(238,125,31,.25)}
 .kcell.off{opacity:.45;background:repeating-linear-gradient(45deg,transparent 0 6px,rgba(128,128,128,.18) 6px 12px)}.kcell .koff{margin:auto;font-size:11px;color:var(--muted);text-align:center}
 .kcell .kh{display:flex;font-size:11px;font-weight:700;color:var(--muted)}.kcell .kh span{margin-left:auto;font-weight:500}
@@ -150,6 +153,7 @@ input[type=color]{height:46px;padding:4px!important}
     <section class="view" id="v-regal">
       <div class="toolbar"><input id="rq" type="search" placeholder="Wo ist meine Spule? (Farbe, Marke …)"></div>
       <div class="kgrid" id="kgrid"></div>
+      <div class="kprint" id="kprint"></div>
       <div class="m" id="kinfo" style="margin:8px 2px 12px"></div>
       <div class="card" id="kdetail" hidden></div>
     </section>
