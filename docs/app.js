@@ -76,7 +76,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.18";
+const APP_VERSION = "4.19";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -882,7 +882,9 @@ function orderSheet(o) {
   let fromHist = null;
   openSheet(`<h3>${isNew ? "Neuer Auftrag" : "Auftrag"}</h3>
     <label class="f">Kunde<input id="oC" list="oCl" value="${esc(cur.customer)}" placeholder="Name"></label><datalist id="oCl">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
-    ${srcList.length ? `<label class="f">Aus Gedrucktem übernehmen<select id="oFrom"><option value="">– Druck auswählen (füllt alles aus) –</option>${srcList.map((x, i) => `<option value="${i}">${esc(x.lab)}</option>`).join("")}</select></label>` : ""}
+    <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🖨️ Aus Gedrucktem übernehmen</b>
+      ${srcList.length ? `<select id="oFrom" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px"><option value="">Druck auswählen – füllt alles aus</option>${srcList.map((x, i) => `<option value="${i}">${esc(x.lab)}</option>`).join("")}</select>`
+        : `<div class="m" style="margin-top:4px">Noch keine Drucke im Verlauf. Sobald du einen Druck buchst (am PC oder hier), kannst du ihn hier auswählen.</div>`}</div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
     <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
