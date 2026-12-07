@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.17"
+APP_VERSION = "4.18"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -658,7 +658,7 @@ def order_needs(store):
         left[q["spool_uid"]] = left.get(q["spool_uid"], 0) - q.get("grams", 0)
     out = {}
     for o in store.orders:
-        if o.get("status") not in ("Offen", "Druckt") or not o.get("spool_uid"):
+        if o.get("status") not in ("Offen", "Druckt") or not o.get("spool_uid") or o.get("booked"):
             continue
         need = o.get("grams", 0) * max(o.get("qty", 1), 1)
         left[o["spool_uid"]] = left.get(o["spool_uid"], 0) - need

@@ -76,7 +76,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.17";
+const APP_VERSION = "4.18";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -824,7 +824,7 @@ function orderNeeds() {
   for (const q of doc.queue || []) left[q.spool_uid] = (left[q.spool_uid] || 0) - (q.grams || 0);
   const out = {};
   for (const o of doc.orders || []) {
-    if (!["Offen", "Druckt"].includes(o.status) || !o.spool_uid) continue;
+    if (!["Offen", "Druckt"].includes(o.status) || !o.spool_uid || o.booked) continue;
     left[o.spool_uid] = (left[o.spool_uid] || 0) - (o.grams || 0) * qtyOf(o);
     out[o.uid] = [left[o.spool_uid] >= 0, -left[o.spool_uid]];
   }
@@ -874,8 +874,15 @@ function orderSheet(o) {
   const names = customers().map(([n]) => n).filter((n) => n !== "(ohne Name)");
   const m = Math.round((cur.hours || 0) * 60);
   const nf = (v) => (v ? String(+(+v).toFixed(2)).replace(".", ",") : "");
+  const srcList = [
+    ...(doc.queue || []).map((q) => ({ name: q.name, grams: q.grams, hours: q.hours, spool_uid: q.spool_uid, lab: `📋 geplant: ${q.name} · ${fmtG(q.grams)}` })),
+    ...doc.history.filter((h) => !h.failed && h.grams > 0).slice(0, 60).map((h) => ({ name: h.name, grams: h.grams, hours: h.hours, spool_uid: h.spool_uid, hist: h.uid,
+      lab: `${(h.date || "").slice(8, 10)}.${(h.date || "").slice(5, 7)}. ${h.name} · ${fmtG(h.grams)}${h.hours ? " · " + fmtH(h.hours) : ""}` })),
+  ];
+  let fromHist = null;
   openSheet(`<h3>${isNew ? "Neuer Auftrag" : "Auftrag"}</h3>
     <label class="f">Kunde<input id="oC" list="oCl" value="${esc(cur.customer)}" placeholder="Name"></label><datalist id="oCl">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    ${srcList.length ? `<label class="f">Aus Gedrucktem übernehmen<select id="oFrom"><option value="">– Druck auswählen (füllt alles aus) –</option>${srcList.map((x, i) => `<option value="${i}">${esc(x.lab)}</option>`).join("")}</select></label>` : ""}
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
     <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
@@ -891,8 +898,9 @@ function orderSheet(o) {
     h: num($("#oH").value, 0) + num($("#oM").value, 0) / 60, p: num($("#oP").value, 0) });
   const upd = () => {
     const { s, g, q, h, p } = vals(), c = salePrice(s, g, h), lines = [];
-    if (s) {
-      const other = (doc.orders || []).filter((x) => x.spool_uid === s.uid && x !== o && ["Offen", "Druckt"].includes(x.status)).reduce((a, x) => a + (x.grams || 0) * qtyOf(x), 0);
+    if (s && (fromHist || (o && o.booked))) lines.push(`<span class="good">✓ Schon gedruckt</span> – Filament ist bereits abgebucht`);
+    else if (s) {
+      const other = (doc.orders || []).filter((x) => x.spool_uid === s.uid && x !== o && !x.booked && ["Offen", "Druckt"].includes(x.status)).reduce((a, x) => a + (x.grams || 0) * qtyOf(x), 0);
       const left = s.remaining_g - other - g * q;
       lines.push((left >= 0 ? `<span class="good">✓ Farbe da</span> – ` : `<span class="bad">⚠ Reicht nicht</span> – `) + `braucht ${fmtG(g * q)}, auf der Spule ${fmtG(s.remaining_g)}` + (other ? `, andere Aufträge ${fmtG(other)}` : "") + (left < 0 ? ` → fehlen ${fmtG(-left)}` : ""));
     } else lines.push("Noch keine Spule gewählt – gerechnet wird mit 20 €/kg.");
@@ -901,6 +909,15 @@ function orderSheet(o) {
     $("#oI").innerHTML = lines.join("<br>");
   };
   ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP"].forEach((k) => $(k).addEventListener("input", upd)); upd();
+  if ($("#oFrom")) $("#oFrom").addEventListener("change", (e) => {
+    const x = srcList[+e.target.value]; if (!x || e.target.value === "") return;
+    $("#oN").value = x.name || ""; $("#oG").value = nf(x.grams);
+    const mm = Math.round((x.hours || 0) * 60); $("#oH").value = mm ? Math.floor(mm / 60) : ""; $("#oM").value = mm ? mm % 60 : "";
+    if (byUid(x.spool_uid) && [...$("#oS").options].some((op) => op.value === x.spool_uid)) $("#oS").value = x.spool_uid;
+    fromHist = x.hist || null;
+    if (!num($("#oP").value)) { const v = vals(); $("#oP").value = salePrice(v.s, v.g, v.h).price.toFixed(2).replace(".", ","); }
+    upd(); toast(fromHist ? "Übernommen – Filament ist schon gebucht" : "Übernommen");
+  });
   $("#oSug").addEventListener("click", () => { const { s, g, h } = vals(); $("#oP").value = salePrice(s, g, h).price.toFixed(2).replace(".", ","); upd(); });
   const save = () => {
     const { s, g, q, h, p } = vals();
@@ -908,6 +925,7 @@ function orderSheet(o) {
     const t = o || { uid: newUid(), t: nowMs(), created: today() }, old = o ? o.status : null;
     Object.assign(t, { customer: $("#oC").value.trim(), name: $("#oN").value.trim(), spool_uid: s ? s.uid : "", grams: g, hours: h, qty: q,
       price: p, status: $("#oSt").value, note: $("#oNo").value.trim() });
+    if (fromHist) { t.booked = true; t.history_uid = fromHist; }
     const paid = $("#oPd").checked;
     if (paid && !t.paid) t.paid_date = today();
     t.paid = paid;
