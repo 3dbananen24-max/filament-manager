@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.16"
+APP_VERSION = "4.17"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -292,6 +292,7 @@ def merge_docs(a, b):
             "fach_off": list(newer["fach_off"] if "fach_off" in newer else
                              (b if newer is a else a).get("fach_off", DEFAULT_SETTINGS["fach_off"])),
             "kallax_layout": newer.get("kallax_layout") or (b if newer is a else a).get("kallax_layout") or "quer",
+            "inv": copy.deepcopy(newer.get("inv") or (b if newer is a else a).get("inv") or {}),
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
 
@@ -501,7 +502,7 @@ class Store:
     def _extra(self):
         return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", []),
                            self.settings.get("min_stock", []), self.settings.get("fach_off", []),
-                           self.settings.get("kallax_layout", "quer")], sort_keys=True)
+                           self.settings.get("kallax_layout", "quer"), inv_export(self.settings)], sort_keys=True)
 
     def snapshot(self):
         self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue + self.orders}
@@ -550,6 +551,7 @@ class Store:
                               "min_stock": self.settings.get("min_stock", []),
                               "fach_off": self.settings.get("fach_off", []),
                               "kallax_layout": self.settings.get("kallax_layout", "quer"),
+                              "inv": inv_export(self.settings),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
@@ -562,6 +564,9 @@ class Store:
         self.settings["fach_off"] = d.get("fach_off", self.settings.get("fach_off", DEFAULT_SETTINGS["fach_off"]))
         self.settings["kallax_layout"] = d.get("kallax_layout") or self.settings.get("kallax_layout", "quer")
         set_kallax(self.settings["kallax_layout"])
+        for k, v in (d.get("inv") or {}).items():
+            if k in INV_KEYS:
+                self.settings[INV_KEYS[k]] = v
         self.next_id = d.get("next_id", self.next_id)
         self.recompute()
         self.snapshot()
@@ -627,6 +632,23 @@ def sale_price(settings, spool, grams, hours):
     total = (base + machine) * (1 + settings.get("sale_profit_pct", 0) / 100)
     return {"material": mat, "power": power, "machine": machine, "cost": base + machine,
             "price": round(total * 2 + 0.4999) / 2 if total > 0 else 0}     # auf 50 Cent aufrunden
+
+
+INV_KEYS = {"name": "inv_name", "address": "inv_address", "contact": "inv_contact",
+            "small": "inv_small_business", "profit": "sale_profit_pct", "hourly": "sale_hourly"}
+
+
+def inv_export(settings):
+    """Absender & Verkaufsrechner – wird mit dem Handy synchronisiert."""
+    return {k: settings.get(v, DEFAULT_SETTINGS[v]) for k, v in INV_KEYS.items()}
+
+
+def next_invoice_no(orders, counter=1, year=None):
+    """Nächste freie Rechnungsnummer JJJJ-NNN – berücksichtigt auch Rechnungen vom Handy."""
+    year = year or date.today().year
+    used = [int(m.group(1)) for o in orders
+            for m in [re.fullmatch(rf"{year}-(\d+)", str(o.get("invoice_no", "")))] if m]
+    return f"{year}-{max([int(counter or 1)] + [u + 1 for u in used]):03d}"
 
 
 def order_needs(store):
@@ -2899,10 +2921,9 @@ class App(tk.Tk):
                                                  "Trotzdem eine Rechnung ohne Absender erstellen?"):
                 return
         if not o.get("invoice_no"):
-            n = int(st.get("inv_next", 1) or 1)
-            o["invoice_no"] = f"{date.today().year}-{n:03d}"
+            o["invoice_no"] = next_invoice_no(self.store.orders, st.get("inv_next", 1))
             o["invoice_date"] = today()
-            st["inv_next"] = n + 1
+            st["inv_next"] = int(o["invoice_no"].split("-")[1]) + 1
             self.persist()
         folder = os.path.join(data_dir(), "Rechnungen")
         os.makedirs(folder, exist_ok=True)

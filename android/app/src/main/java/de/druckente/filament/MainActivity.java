@@ -12,6 +12,9 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
 
 /** Filament-Manager als App: zeigt die Handy-App (GitHub Pages). Neue Funktionen kommen automatisch über die Website. */
 public class MainActivity extends Activity {
@@ -67,8 +70,23 @@ public class MainActivity extends Activity {
             }
         });
 
+        web.addJavascriptInterface(new Bridge(), "FMAndroid");
+
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(APP_URL);
+    }
+
+    /** Für die Web-App: Rechnung über den Android-Druckdialog drucken oder als PDF speichern. */
+    public class Bridge {
+        @JavascriptInterface
+        public void print(final String title) {
+            runOnUiThread(() -> {
+                PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+                String name = (title == null || title.isEmpty()) ? "Filament-Manager" : title;
+                pm.print(name, web.createPrintDocumentAdapter(name),
+                         new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());
+            });
+        }
     }
 
     @Override

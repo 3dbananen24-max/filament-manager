@@ -65,6 +65,7 @@ function mergeDocs(a, b) {
   return { v: 1, spools, history, queue, orders, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
     min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
     kallax_layout: newer.kallax_layout || (newer === a ? b : a).kallax_layout || "quer",
+    inv: clone((newer.inv && Object.keys(newer.inv).length ? newer.inv : null) || (newer === a ? b : a).inv || {}),
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -75,7 +76,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.15";
+const APP_VERSION = "4.17";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -86,7 +87,7 @@ const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.g
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
 let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
-const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer"]);
+const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer", doc.inv || {}]);
 function takeSnap() {
   snap = {};
   for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) snap[r.uid] = recHash(r);
@@ -328,7 +329,7 @@ function render() {
   const low = sp.filter((s) => s.remaining_g > 0 && s.remaining_g < settings.low).length;
   $("#hTotal").textContent = fmtG(total);
   $("#hSub").textContent = `${sp.length} Spulen` + (sealed ? ` · ${sealed} eingeschweißt` : "") + (low ? ` · ${low} fast leer` : "");
-  renderList(); renderRegal(); renderPlan(); renderHist(); renderStats(); renderMore();
+  renderList(); renderRegal(); renderPlan(); renderOrders(); renderHist(); renderStats(); renderMore();
 }
 
 function renderList() {
@@ -807,6 +808,170 @@ for (const [id, k] of [["#sW", "watts"], ["#sKwh", "kwh"], ["#sLow", "low"], ["#
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
 window.addEventListener("online", () => sync());
 setInterval(() => { if (document.visibilityState === "visible") sync(); }, 20000);
+
+// ------------------------------------------------------------------ Aufträge, Kunden, Rechnungen (wie PC)
+const ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"];
+const INV_DEF = { name: "", address: "", contact: "", small: false, profit: 30, hourly: 0.5 };
+const inv = () => Object.assign({}, INV_DEF, doc.inv || {});
+const qtyOf = (o) => Math.max(o.qty || 1, 1);
+function salePrice(s, g, h) {
+  const mat = g * (s ? ppg(s) : 0.02), pow = (h * settings.watts / 1000) * settings.kwh, i = inv();
+  const base = mat + pow, machine = h * (+i.hourly || 0), total = (base + machine) * (1 + (+i.profit || 0) / 100);
+  return { material: mat, power: pow, machine, cost: base + machine, price: total > 0 ? Math.round(total * 2 + 0.4999) / 2 : 0 };
+}
+function orderNeeds() {
+  const left = Object.fromEntries(doc.spools.map((s) => [s.uid, s.remaining_g]));
+  for (const q of doc.queue || []) left[q.spool_uid] = (left[q.spool_uid] || 0) - (q.grams || 0);
+  const out = {};
+  for (const o of doc.orders || []) {
+    if (!["Offen", "Druckt"].includes(o.status) || !o.spool_uid) continue;
+    left[o.spool_uid] = (left[o.spool_uid] || 0) - (o.grams || 0) * qtyOf(o);
+    out[o.uid] = [left[o.spool_uid] >= 0, -left[o.spool_uid]];
+  }
+  return out;
+}
+function customers() {
+  const c = {};
+  for (const o of doc.orders || []) {
+    const n = (o.customer || "").trim() || "(ohne Name)", x = (c[n] ||= { n: 0, sum: 0, open: 0, items: [] }), t = (o.price || 0) * qtyOf(o);
+    x.n++; x.sum += t; if (!o.paid) x.open += t; if (o.name) x.items.push(o.name);
+  }
+  return Object.entries(c).sort((a, b) => a[0].localeCompare(b[0], "de", { sensitivity: "base" }));
+}
+function nextInvoiceNo() {
+  const y = new Date().getFullYear(), re = new RegExp(`^${y}-(\\d+)$`);
+  const used = (doc.orders || []).map((o) => (String(o.invoice_no || "").match(re) || [])[1]).filter(Boolean).map(Number);
+  return `${y}-${String(Math.max(1, ...used.map((u) => u + 1))).padStart(3, "0")}`;
+}
+function renderOrders() {
+  const needs = orderNeeds(), rank = Object.fromEntries(ORDER_STATUS.map((s, i) => [s, i]));
+  const list = [...(doc.orders || [])].filter((o) => o.status !== "Abgeholt" || ui.showDone)
+    .sort((a, b) => (rank[a.status] || 0) - (rank[b.status] || 0) || (a.t || 0) - (b.t || 0));
+  $("#orders").innerHTML = list.length ? list.map((o) => {
+    const s = byUid(o.spool_uid), q = qtyOf(o);
+    let chk = "";
+    if (needs[o.uid]) chk = needs[o.uid][0] ? `<span class="good">✓ Filament reicht</span>` : `<span class="bad">⚠ fehlen ${fmtG(needs[o.uid][1])}</span>`;
+    else if (!s && ["Offen", "Druckt"].includes(o.status)) chk = `<span class="bad">Spule fehlt</span>`;
+    else if (o.booked) chk = `<span class="good">✓ gebucht</span>`;
+    return `<div class="row" data-oid="${esc(o.uid)}"${o.status === "Abgeholt" ? ' style="opacity:.6"' : ""}><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
+      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
+      <div class="x">${o.price ? `<b>${fmtEur(o.price * q)}</b><br>` : ""}<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
+  }).join("") : `<div class="m" style="margin-top:8px">${(doc.orders || []).length ? "Alle Aufträge sind abgeholt." : "Noch keine Aufträge. Mit „+ Auftrag“ eintragen, wer was bestellt hat – daraus wird mit einem Tipp die Rechnung."}</div>`;
+  const run = (doc.orders || []).filter((o) => o.status !== "Abgeholt").length;
+  const unpaid = (doc.orders || []).filter((o) => !o.paid).reduce((a, o) => a + (o.price || 0) * qtyOf(o), 0);
+  $("#oSum").textContent = `${run} laufende Aufträge` + (unpaid ? ` · ${fmtEur(unpaid)} noch nicht bezahlt` : "");
+  $("#oDone").checked = !!ui.showDone;
+  const cs = customers();
+  $("#custs").innerHTML = cs.length ? cs.map(([n, c]) => `<div class="row"><div><b>${esc(n)}</b><br><small class="m">${c.n} Auftrag${c.n > 1 ? "e" : ""}: ${esc(c.items.join(", ") || "–")}</small></div><div class="x">${fmtEur(c.sum)}${c.open ? `<br><small class="bad">offen ${fmtEur(c.open)}</small>` : ""}</div></div>`).join("")
+    : `<div class="m" style="margin-top:8px">Kunden erscheinen hier automatisch.</div>`;
+  const i = inv();
+  $("#iName").value = i.name; $("#iAddr").value = i.address; $("#iCont").value = i.contact; $("#iSmall").checked = !!i.small;
+  $("#iProfit").value = String(i.profit).replace(".", ","); $("#iHourly").value = String(i.hourly).replace(".", ",");
+}
+function orderSheet(o) {
+  const isNew = !o, cur = o || { customer: "", name: "", spool_uid: "", grams: 0, hours: 0, qty: 1, price: 0, status: "Offen", paid: false, note: "" };
+  const avail = doc.spools.filter((s) => s.remaining_g > 0 || s.uid === cur.spool_uid);
+  const names = customers().map(([n]) => n).filter((n) => n !== "(ohne Name)");
+  const m = Math.round((cur.hours || 0) * 60);
+  const nf = (v) => (v ? String(+(+v).toFixed(2)).replace(".", ",") : "");
+  openSheet(`<h3>${isNew ? "Neuer Auftrag" : "Auftrag"}</h3>
+    <label class="f">Kunde<input id="oC" list="oCl" value="${esc(cur.customer)}" placeholder="Name"></label><datalist id="oCl">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
+    <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
+    <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
+    <div class="row2"><label class="f">Druckzeit Std.<input id="oH" inputmode="numeric" value="${m ? Math.floor(m / 60) : ""}" placeholder="0"></label><label class="f">Min.<input id="oM" inputmode="numeric" value="${m ? m % 60 : ""}" placeholder="0"></label></div>
+    <div class="row2"><label class="f">Preis pro Stück (€)<input id="oP" inputmode="decimal" value="${nf(cur.price)}"></label><label class="f">&nbsp;<button class="btn" type="button" id="oSug" style="width:100%;margin-top:4px">Preis vorschlagen</button></label></div>
+    <div class="row2"><label class="f">Stand<select id="oSt">${ORDER_STATUS.map((x) => `<option${x === cur.status ? " selected" : ""}>${x}</option>`).join("")}</select></label>
+    <label class="check" style="margin-top:34px"><input type="checkbox" id="oPd"${cur.paid ? " checked" : ""}> Bezahlt</label></div>
+    <label class="f">Notiz<input id="oNo" value="${esc(cur.note || "")}"></label>
+    <div class="info" id="oI"></div>
+    <div class="acts">${isNew ? `<button class="btn" data-a="x">Abbrechen</button>` : `<button class="btn del" data-a="del">Löschen</button>`}<button class="btn pri" data-a="ok">Speichern</button>
+    ${isNew ? "" : `<button class="btn wide" data-a="inv">🧾 Rechnung ${cur.invoice_no ? "ansehen (" + esc(cur.invoice_no) + ")" : "erstellen"}</button>`}</div>`);
+  const vals = () => ({ s: byUid($("#oS").value), g: num($("#oG").value, 0), q: Math.max(Math.round(num($("#oQ").value, 1)), 1),
+    h: num($("#oH").value, 0) + num($("#oM").value, 0) / 60, p: num($("#oP").value, 0) });
+  const upd = () => {
+    const { s, g, q, h, p } = vals(), c = salePrice(s, g, h), lines = [];
+    if (s) {
+      const other = (doc.orders || []).filter((x) => x.spool_uid === s.uid && x !== o && ["Offen", "Druckt"].includes(x.status)).reduce((a, x) => a + (x.grams || 0) * qtyOf(x), 0);
+      const left = s.remaining_g - other - g * q;
+      lines.push((left >= 0 ? `<span class="good">✓ Farbe da</span> – ` : `<span class="bad">⚠ Reicht nicht</span> – `) + `braucht ${fmtG(g * q)}, auf der Spule ${fmtG(s.remaining_g)}` + (other ? `, andere Aufträge ${fmtG(other)}` : "") + (left < 0 ? ` → fehlen ${fmtG(-left)}` : ""));
+    } else lines.push("Noch keine Spule gewählt – gerechnet wird mit 20 €/kg.");
+    lines.push(`Kosten pro Stück: Filament ${fmtEur(c.material)} · Strom ${fmtEur(c.power)} · Druckstunden ${fmtEur(c.machine)} → <b>${fmtEur(c.cost)}</b>`);
+    lines.push(`Vorschlag: ${fmtEur(c.price)} pro Stück` + (p ? ` · gesamt <b>${fmtEur(p * q)}</b>, Gewinn ${fmtEur((p - c.cost) * q)}` : ""));
+    $("#oI").innerHTML = lines.join("<br>");
+  };
+  ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP"].forEach((k) => $(k).addEventListener("input", upd)); upd();
+  $("#oSug").addEventListener("click", () => { const { s, g, h } = vals(); $("#oP").value = salePrice(s, g, h).price.toFixed(2).replace(".", ","); upd(); });
+  const save = () => {
+    const { s, g, q, h, p } = vals();
+    if (!$("#oC").value.trim() && !$("#oN").value.trim()) { toast("Bitte Kunde oder Druck eintragen"); return null; }
+    const t = o || { uid: newUid(), t: nowMs(), created: today() }, old = o ? o.status : null;
+    Object.assign(t, { customer: $("#oC").value.trim(), name: $("#oN").value.trim(), spool_uid: s ? s.uid : "", grams: g, hours: h, qty: q,
+      price: p, status: $("#oSt").value, note: $("#oNo").value.trim() });
+    const paid = $("#oPd").checked;
+    if (paid && !t.paid) t.paid_date = today();
+    t.paid = paid;
+    if (!o) (doc.orders ||= []).push(t);
+    return [t, old];
+  };
+  $("#sheet").onclick = (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
+    if (a === "x") return closeSheet();
+    if (a === "del") { if (confirm(`Auftrag „${cur.name || cur.customer}“ wirklich löschen?`)) { doc.orders = doc.orders.filter((x) => x !== o); closeSheet(); commit(); } return; }
+    const r = save(); if (!r) return;
+    const [t, old] = r;
+    closeSheet(); commit();
+    if (a === "inv") return invoiceOpen(t);
+    toast(isNew ? "Auftrag angelegt" : "Gespeichert");
+    if (old !== "Fertig" && t.status === "Fertig") orderFinished(t);
+  };
+}
+function orderFinished(o) {
+  const s = byUid(o.spool_uid);
+  if (!s || !o.grams || o.booked) return;
+  if (!confirm(`„${o.name}“ ist fertig.\nFilament (${fmtG(o.grams * qtyOf(o))}) jetzt von ${label(s)} abbuchen?`)) return;
+  o.booked = true; commit();
+  useSheet(s, { info: { name: `${o.name} für ${o.customer}`.trim(), grams: o.grams * qtyOf(o), hours: (o.hours || 0) * qtyOf(o) } });
+}
+function invoiceHtml(o) {
+  const i = inv(), s = byUid(o.spool_uid), q = qtyOf(o), p = o.price || 0;
+  let desc = esc(o.name || "3D-Druck");
+  if (s) desc += `<br><small class="mu">${esc(s.material || "")} · ${esc(s.color_name || "")}</small>`;
+  if (o.note) desc += `<br><small class="mu">${esc(o.note)}</small>`;
+  const sender = [i.name, ...String(i.address || "").split(",")].map((x) => x.trim()).filter(Boolean).map(esc).join("<br>");
+  const d = /^\d{4}-\d\d-\d\d$/.test(o.invoice_date || "") ? o.invoice_date.split("-").reverse().join(".") : esc(o.invoice_date || "");
+  const pd = /^\d{4}-\d\d-\d\d$/.test(o.paid_date || "") ? o.paid_date.split("-").reverse().join(".") : esc(o.paid_date || "");
+  return `<div class="inv"><div class="top"><div>${sender || '<span class="mu">(Absender in „Mehr → Rechnungen“ eintragen)</span>'}<br><span class="mu">${esc(i.contact)}</span></div><div class="mu">🦆 druck.ente</div></div>
+    <p style="margin-top:32px">An:<br><b>${esc(o.customer || "")}</b></p>
+    <h1>Rechnung</h1><div class="mu">Nr. ${esc(o.invoice_no)} · ${d}</div>
+    <table><thead><tr><th>Beschreibung</th><th>Menge</th><th>Einzelpreis</th><th>Gesamt</th></tr></thead>
+    <tbody><tr><td>${desc}</td><td>${q}</td><td>${fmtEur(p)}</td><td>${fmtEur(p * q)}</td></tr></tbody>
+    <tfoot><tr><td colspan="3">Gesamtbetrag</td><td>${fmtEur(p * q)}</td></tr></tfoot></table>
+    ${i.small ? "<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>" : ""}
+    ${o.paid ? `<p class="paid">Bezahlt${pd ? " am " + pd : ""} – vielen Dank!</p>` : "<p>Bitte überweise den Betrag innerhalb von 14 Tagen.</p>"}</div>`;
+}
+function invoiceOpen(o) {
+  if (!o.price) return toast("Bitte erst einen Preis eintragen");
+  if (!o.invoice_no) {
+    if (!inv().name && !confirm("Unter „Mehr → Rechnungen“ ist noch kein Absender eingetragen.\nTrotzdem eine Rechnung erstellen?")) return;
+    o.invoice_no = nextInvoiceNo(); o.invoice_date = today(); commit();
+  }
+  $("#pDoc").innerHTML = invoiceHtml(o);
+  document.title = `Rechnung ${o.invoice_no}`;
+  $("#printArea").hidden = false;
+}
+$("#pClose").addEventListener("click", () => { $("#printArea").hidden = true; document.title = "Filament-Manager"; });
+$("#pPrint").addEventListener("click", () => {
+  if (window.FMAndroid && FMAndroid.print) FMAndroid.print(document.title);
+  else if (navigator.userAgent.includes("FilamentApp")) alert("Zum Drucken bitte die Handy-App aktualisieren (neue APK) – oder die Seite im Browser öffnen.");
+  else window.print();
+});
+$("#oAdd").addEventListener("click", () => orderSheet(null));
+$("#oDone").addEventListener("change", (e) => { ui.showDone = e.target.checked; renderOrders(); });
+$("#orders").addEventListener("click", (e) => { const r = e.target.closest("[data-oid]"); if (r) { const o = (doc.orders || []).find((x) => x.uid === r.dataset.oid); if (o) orderSheet(o); } });
+for (const [id, k, n] of [["#iName", "name"], ["#iAddr", "address"], ["#iCont", "contact"], ["#iProfit", "profit", 1], ["#iHourly", "hourly", 1]])
+  $(id).addEventListener("change", (e) => { const v = n ? num(e.target.value) : e.target.value.trim(); if (v == null) return; doc.inv = Object.assign(inv(), { [k]: v }); commit(); });
+$("#iSmall").addEventListener("change", (e) => { doc.inv = Object.assign(inv(), { small: e.target.checked }); commit(); });
 
 window.__fm = { mergeDocs, recompute };   // für automatische Tests
 
