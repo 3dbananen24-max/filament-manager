@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.21";
+const APP_VERSION = "4.22";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -547,6 +547,40 @@ function renderMore() {
 }
 
 // ------------------------------------------------------------------ Bottom-Sheets
+// ---- Versionsanzeige: oben im Kopf, Antippen zeigt alle Versionen und ob es Neues gibt
+const REL = "https://github.com/3dbananen24-max/filament-manager/releases/latest/download/";
+const apkVersion = () => { try { return window.FMAndroid && FMAndroid.version ? FMAndroid.version() : null; } catch { return null; } };
+const vNum = (v) => String(v || "0").split(".").map(Number).reduce((a, x, i) => a + (x || 0) / 1000 ** i, 0);
+async function latestVersion() {
+  try { const t = await (await fetch("app.js?v=" + Date.now(), { cache: "no-store" })).text(); return (t.match(/APP_VERSION = "([\d.]+)"/) || [])[1] || null; }
+  catch { return null; }
+}
+async function versionSheet() {
+  const apk = apkVersion(), inApp = !!window.FMAndroid || navigator.userAgent.includes("FilamentApp");
+  const row = (t, v, note) => `<div class="row"><div><b>${t}</b>${note ? `<br><small>${note}</small>` : ""}</div><div class="x"><b>${esc(v)}</b></div></div>`;
+  openSheet(`<h3>Versionen</h3>
+    ${row("Handy-App (Funktionen)", APP_VERSION, `<span id="vChk" class="m">prüfe auf GitHub …</span>`)}
+    ${inApp ? row("Android-App (installierte APK)", apk || "alt", apk && vNum(apk) >= vNum("4.22") ? `<span class="good">✓ aktuell genug</span>`
+      : `<span class="bad">Bitte neue APK installieren</span> – sonst gehen Drucken und Teilen nicht`) : row("Geöffnet im Browser", "–", "keine APK nötig")}
+    ${row("PC-Programm", "", `Die Version steht am PC oben im Fenstertitel.`)}
+    <div class="acts">${inApp ? `<a class="btn wide" href="${REL}Filament-Manager.apk">📲 Neueste Android-App laden</a>` : ""}
+    <button class="btn wide" id="vReload">🔄 Neu laden</button><button class="btn pri wide" id="vClose">Schließen</button></div>`);
+  $("#sheet").onclick = null; $("#vClose").onclick = closeSheet;
+  $("#vReload").onclick = async () => { try { for (const k of await caches.keys()) await caches.delete(k); } catch {} location.reload(); };
+  const l = await latestVersion(), el = $("#vChk"); if (!el) return;
+  if (!l) el.innerHTML = "Konnte GitHub nicht erreichen (offline?)";
+  else if (vNum(l) > vNum(APP_VERSION)) el.innerHTML = `<span class="bad">Neue Version ${esc(l)} da</span> – „Neu laden“ tippen`;
+  else el.innerHTML = `<span class="good">✓ Neueste Version</span>`;
+}
+async function versionBadge() {
+  const b = $("#verBadge"); b.textContent = "v" + APP_VERSION;
+  const l = await latestVersion(), apk = apkVersion(), inApp = !!window.FMAndroid || navigator.userAgent.includes("FilamentApp");
+  const old = (l && vNum(l) > vNum(APP_VERSION)) || (inApp && !(apk && vNum(apk) >= vNum("4.22")));
+  b.classList.toggle("new", !!old); if (old) b.textContent = "v" + APP_VERSION + " · Update";
+}
+$("#verBadge").addEventListener("click", versionSheet);
+setTimeout(versionBadge, 1500);
+
 function openSheet(html) { $("#sheet").innerHTML = `<div class="grab"></div>` + html; $("#sheetBg").style.display = "block"; requestAnimationFrame(() => $("#sheet").classList.add("on")); }
 function closeSheet() { $("#sheet").classList.remove("on"); $("#sheetBg").style.display = "none"; }
 $("#sheetBg").addEventListener("click", closeSheet);

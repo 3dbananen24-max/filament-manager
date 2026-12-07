@@ -28,6 +28,8 @@ header::after{content:"";position:absolute;right:-40px;bottom:-60px;width:180px;
 header img{width:56px;height:56px;border-radius:50%;background:#fff;object-fit:contain;flex:none}
 header h1{margin:0;font-size:24px;line-height:1.1}
 header .sub{font-size:13px;opacity:.8}
+.ver{margin-top:4px;font-size:11px;font-weight:650;padding:2px 8px;border-radius:99px;border:1px solid rgba(255,255,255,.35);background:transparent;color:#fff;opacity:.85}
+.ver.new{background:var(--orange);border-color:var(--orange);opacity:1}
 #sync{margin-left:auto;font-size:12px;padding:6px 10px;border-radius:99px;background:rgba(255,255,255,.12);border:0;color:#fff;white-space:nowrap;flex:none;z-index:1}
 
 main{max-width:720px;margin:0 auto;padding:14px}
@@ -150,7 +152,7 @@ input[type=color]{height:46px;padding:4px!important}
 <div id="app" hidden>
   <header>
     <img src="logo.png" alt="">
-    <div><h1 id="hTotal">–</h1><div class="sub" id="hSub"></div></div>
+    <div><h1 id="hTotal">–</h1><div class="sub" id="hSub"></div><button type="button" id="verBadge" class="ver">v…</button></div>
     <button id="sync" type="button">…</button>
   </header>
 

@@ -27,8 +27,10 @@ jobs:
       - name: APK bauen
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: "1.${{ github.run_number }}"
-        run: gradle -p android assembleRelease --no-daemon
+        run: |
+          export VERSION_NAME=$(grep -oP 'APP_VERSION = "\K[0-9.]+' docs/app.js)
+          echo "APK-Version $VERSION_NAME"
+          gradle -p android assembleRelease --no-daemon
 
       - name: APK in den Download-Bereich legen
         shell: bash

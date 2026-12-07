@@ -78,6 +78,13 @@ public class MainActivity extends Activity {
 
     /** Für die Web-App: Rechnung über den Android-Druckdialog drucken oder als PDF speichern. */
     public class Bridge {
+        /** Version der installierten APK (für die Versionsanzeige in der App). */
+        @JavascriptInterface
+        public String version() {
+            try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+            catch (Exception e) { return ""; }
+        }
+
         /** Rechnungs-PDF (Base64) an WhatsApp & Co. teilen. */
         @JavascriptInterface
         public void sharePdf(final String b64, final String name, final String text) {
