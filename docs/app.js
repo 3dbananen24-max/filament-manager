@@ -76,7 +76,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.19";
+const APP_VERSION = "4.20";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -814,6 +814,10 @@ const ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"];
 const INV_DEF = { name: "", address: "", contact: "", small: false, profit: 30, hourly: 0.5 };
 const inv = () => Object.assign({}, INV_DEF, doc.inv || {});
 const qtyOf = (o) => Math.max(o.qty || 1, 1);
+// Rechnungspositionen: Hauptteil + weitere Teile (wie order_lines am PC)
+const orderLines = (o) => [[o.name || "3D-Druck", qtyOf(o), +o.price || 0],
+  ...(o.extras || []).filter((x) => (x.name || "").trim() || x.price).map((x) => [x.name || "Teil", Math.max(x.qty || 1, 1), +x.price || 0])];
+const orderTotal = (o) => Math.round(Math.max(orderLines(o).reduce((a, [, q, p]) => a + q * p, 0) + (+o.shipping || 0) - (+o.discount || 0), 0) * 100) / 100;
 function salePrice(s, g, h) {
   const mat = g * (s ? ppg(s) : 0.02), pow = (h * settings.watts / 1000) * settings.kwh, i = inv();
   const base = mat + pow, machine = h * (+i.hourly || 0), total = (base + machine) * (1 + (+i.profit || 0) / 100);
@@ -833,7 +837,7 @@ function orderNeeds() {
 function customers() {
   const c = {};
   for (const o of doc.orders || []) {
-    const n = (o.customer || "").trim() || "(ohne Name)", x = (c[n] ||= { n: 0, sum: 0, open: 0, items: [] }), t = (o.price || 0) * qtyOf(o);
+    const n = (o.customer || "").trim() || "(ohne Name)", x = (c[n] ||= { n: 0, sum: 0, open: 0, items: [] }), t = orderTotal(o);
     x.n++; x.sum += t; if (!o.paid) x.open += t; if (o.name) x.items.push(o.name);
   }
   return Object.entries(c).sort((a, b) => a[0].localeCompare(b[0], "de", { sensitivity: "base" }));
@@ -854,11 +858,11 @@ function renderOrders() {
     else if (!s && ["Offen", "Druckt"].includes(o.status)) chk = `<span class="bad">Spule fehlt</span>`;
     else if (o.booked) chk = `<span class="good">✓ gebucht</span>`;
     return `<div class="row" data-oid="${esc(o.uid)}"${o.status === "Abgeholt" ? ' style="opacity:.6"' : ""}><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
-      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
-      <div class="x">${o.price ? `<b>${fmtEur(o.price * q)}</b><br>` : ""}<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
+      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
+      <div class="x">${orderTotal(o) ? `<b>${fmtEur(orderTotal(o))}</b><br>` : ""}<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
   }).join("") : `<div class="m" style="margin-top:8px">${(doc.orders || []).length ? "Alle Aufträge sind abgeholt." : "Noch keine Aufträge. Mit „+ Auftrag“ eintragen, wer was bestellt hat – daraus wird mit einem Tipp die Rechnung."}</div>`;
   const run = (doc.orders || []).filter((o) => o.status !== "Abgeholt").length;
-  const unpaid = (doc.orders || []).filter((o) => !o.paid).reduce((a, o) => a + (o.price || 0) * qtyOf(o), 0);
+  const unpaid = (doc.orders || []).filter((o) => !o.paid).reduce((a, o) => a + orderTotal(o), 0);
   $("#oSum").textContent = `${run} laufende Aufträge` + (unpaid ? ` · ${fmtEur(unpaid)} noch nicht bezahlt` : "");
   $("#oDone").checked = !!ui.showDone;
   const cs = customers();
@@ -890,12 +894,20 @@ function orderSheet(o) {
     <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
     <div class="row2"><label class="f">Druckzeit Std.<input id="oH" inputmode="numeric" value="${m ? Math.floor(m / 60) : ""}" placeholder="0"></label><label class="f">Min.<input id="oM" inputmode="numeric" value="${m ? m % 60 : ""}" placeholder="0"></label></div>
     <div class="row2"><label class="f">Preis pro Stück (€)<input id="oP" inputmode="decimal" value="${nf(cur.price)}"></label><label class="f">&nbsp;<button class="btn" type="button" id="oSug" style="width:100%;margin-top:4px">Preis vorschlagen</button></label></div>
+    <div style="margin-top:14px"><b>Weitere Teile auf dieser Rechnung</b><div id="oX"></div>
+      <button class="btn" type="button" id="oXadd" style="width:100%;margin-top:6px">+ Weiteres Teil</button></div>
+    <div class="row2"><label class="f">Versand (€)<input id="oShip" inputmode="decimal" value="${nf(cur.shipping)}" placeholder="0"></label><label class="f">Rabatt (€)<input id="oDisc" inputmode="decimal" value="${nf(cur.discount)}" placeholder="0"></label></div>
     <div class="row2"><label class="f">Stand<select id="oSt">${ORDER_STATUS.map((x) => `<option${x === cur.status ? " selected" : ""}>${x}</option>`).join("")}</select></label>
     <label class="check" style="margin-top:34px"><input type="checkbox" id="oPd"${cur.paid ? " checked" : ""}> Bezahlt</label></div>
     <label class="f">Notiz<input id="oNo" value="${esc(cur.note || "")}"></label>
     <div class="info" id="oI"></div>
     <div class="acts">${isNew ? `<button class="btn" data-a="x">Abbrechen</button>` : `<button class="btn del" data-a="del">Löschen</button>`}<button class="btn pri" data-a="ok">Speichern</button>
     ${isNew ? "" : `<button class="btn wide" data-a="inv">🧾 Rechnung ${cur.invoice_no ? "ansehen (" + esc(cur.invoice_no) + ")" : "erstellen"}</button>`}</div>`);
+  const xRow = (x = {}) => `<div class="xrow" style="display:grid;grid-template-columns:1fr 52px 74px 34px;gap:6px;margin-top:6px">
+      <input class="xn" placeholder="Was?" value="${esc(x.name || "")}"><input class="xq" inputmode="numeric" placeholder="Stk." value="${x.qty || 1}">
+      <input class="xp" inputmode="decimal" placeholder="€/Stk." value="${nf(x.price)}"><button class="btn" type="button" data-xdel style="padding:0">✕</button></div>`;
+  const extras = () => [...document.querySelectorAll("#oX .xrow")].map((r) => ({ name: r.querySelector(".xn").value.trim(),
+    qty: Math.max(Math.round(num(r.querySelector(".xq").value, 1)), 1), price: num(r.querySelector(".xp").value, 0) })).filter((x) => x.name || x.price);
   const vals = () => ({ s: byUid($("#oS").value), g: num($("#oG").value, 0), q: Math.max(Math.round(num($("#oQ").value, 1)), 1),
     h: num($("#oH").value, 0) + num($("#oM").value, 0) / 60, p: num($("#oP").value, 0) });
   const upd = () => {
@@ -907,10 +919,16 @@ function orderSheet(o) {
       lines.push((left >= 0 ? `<span class="good">✓ Farbe da</span> – ` : `<span class="bad">⚠ Reicht nicht</span> – `) + `braucht ${fmtG(g * q)}, auf der Spule ${fmtG(s.remaining_g)}` + (other ? `, andere Aufträge ${fmtG(other)}` : "") + (left < 0 ? ` → fehlen ${fmtG(-left)}` : ""));
     } else lines.push("Noch keine Spule gewählt – gerechnet wird mit 20 €/kg.");
     lines.push(`Kosten pro Stück: Filament ${fmtEur(c.material)} · Strom ${fmtEur(c.power)} · Druckstunden ${fmtEur(c.machine)} → <b>${fmtEur(c.cost)}</b>`);
-    lines.push(`Vorschlag: ${fmtEur(c.price)} pro Stück` + (p ? ` · gesamt <b>${fmtEur(p * q)}</b>, Gewinn ${fmtEur((p - c.cost) * q)}` : ""));
+    lines.push(`Vorschlag: ${fmtEur(c.price)} pro Stück` + (p ? ` · Hauptteil ${fmtEur(p * q)}, Gewinn ${fmtEur((p - c.cost) * q)}` : ""));
+    const tot = orderTotal({ name: "x", qty: q, price: p, extras: extras(), shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0) });
+    if (tot) lines.push(`<b>Rechnungsbetrag: ${fmtEur(tot)}</b>`);
     $("#oI").innerHTML = lines.join("<br>");
   };
-  ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP"].forEach((k) => $(k).addEventListener("input", upd)); upd();
+  $("#oX").innerHTML = (cur.extras || []).map(xRow).join("");
+  $("#oXadd").addEventListener("click", () => { $("#oX").insertAdjacentHTML("beforeend", xRow()); $("#oX .xrow:last-child .xn").focus(); upd(); });
+  $("#oX").addEventListener("click", (e) => { const d = e.target.closest("[data-xdel]"); if (d) { d.closest(".xrow").remove(); upd(); } });
+  $("#oX").addEventListener("input", upd);
+  ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP", "#oShip", "#oDisc"].forEach((k) => $(k).addEventListener("input", upd)); upd();
   if ($("#oFrom")) $("#oFrom").addEventListener("change", (e) => {
     const x = srcList[+e.target.value]; if (!x || e.target.value === "") return;
     $("#oN").value = x.name || ""; $("#oG").value = nf(x.grams);
@@ -926,7 +944,8 @@ function orderSheet(o) {
     if (!$("#oC").value.trim() && !$("#oN").value.trim()) { toast("Bitte Kunde oder Druck eintragen"); return null; }
     const t = o || { uid: newUid(), t: nowMs(), created: today() }, old = o ? o.status : null;
     Object.assign(t, { customer: $("#oC").value.trim(), name: $("#oN").value.trim(), spool_uid: s ? s.uid : "", grams: g, hours: h, qty: q,
-      price: p, status: $("#oSt").value, note: $("#oNo").value.trim() });
+      price: p, status: $("#oSt").value, note: $("#oNo").value.trim(), extras: extras(),
+      shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0) });
     if (fromHist) { t.booked = true; t.history_uid = fromHist; }
     const paid = $("#oPd").checked;
     if (paid && !t.paid) t.paid_date = today();
@@ -954,7 +973,7 @@ function orderFinished(o) {
   useSheet(s, { info: { name: `${o.name} für ${o.customer}`.trim(), grams: o.grams * qtyOf(o), hours: (o.hours || 0) * qtyOf(o) } });
 }
 function invoiceHtml(o) {
-  const i = inv(), s = byUid(o.spool_uid), q = qtyOf(o), p = o.price || 0;
+  const i = inv(), s = byUid(o.spool_uid);
   let desc = esc(o.name || "3D-Druck");
   if (s) desc += `<br><small class="mu">${esc(s.material || "")} · ${esc(s.color_name || "")}</small>`;
   if (o.note) desc += `<br><small class="mu">${esc(o.note)}</small>`;
@@ -965,17 +984,19 @@ function invoiceHtml(o) {
     <p style="margin-top:32px">An:<br><b>${esc(o.customer || "")}</b></p>
     <h1>Rechnung</h1><div class="mu">Nr. ${esc(o.invoice_no)} · ${d}</div>
     <table><thead><tr><th>Beschreibung</th><th>Menge</th><th>Einzelpreis</th><th>Gesamt</th></tr></thead>
-    <tbody><tr><td>${desc}</td><td>${q}</td><td>${fmtEur(p)}</td><td>${fmtEur(p * q)}</td></tr></tbody>
-    <tfoot><tr><td colspan="3">Gesamtbetrag</td><td>${fmtEur(p * q)}</td></tr></tfoot></table>
+    <tbody>${orderLines(o).map(([n, lq, lp], k) => `<tr><td>${k ? esc(n) : desc}</td><td>${lq}</td><td>${fmtEur(lp)}</td><td>${fmtEur(lq * lp)}</td></tr>`).join("")}
+    ${+o.shipping ? `<tr><td>Versand</td><td></td><td></td><td>${fmtEur(+o.shipping)}</td></tr>` : ""}${+o.discount ? `<tr><td>Rabatt</td><td></td><td></td><td>−${fmtEur(+o.discount)}</td></tr>` : ""}</tbody>
+    <tfoot><tr><td colspan="3">Gesamtbetrag</td><td>${fmtEur(orderTotal(o))}</td></tr></tfoot></table>
     ${i.small ? "<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>" : ""}
     ${o.paid ? `<p class="paid">Bezahlt${pd ? " am " + pd : ""} – vielen Dank!</p>` : "<p>Bitte überweise den Betrag innerhalb von 14 Tagen.</p>"}</div>`;
 }
 function invoiceOpen(o) {
-  if (!o.price) return toast("Bitte erst einen Preis eintragen");
+  if (!orderTotal(o)) return toast("Bitte erst einen Preis eintragen");
   if (!o.invoice_no) {
     if (!inv().name && !confirm("Unter „Mehr → Rechnungen“ ist noch kein Absender eingetragen.\nTrotzdem eine Rechnung erstellen?")) return;
     o.invoice_no = nextInvoiceNo(); o.invoice_date = today(); commit();
   }
+  ui.invOrder = o;
   $("#pDoc").innerHTML = invoiceHtml(o);
   document.title = `Rechnung ${o.invoice_no}`;
   $("#printArea").hidden = false;
@@ -986,6 +1007,61 @@ $("#pPrint").addEventListener("click", () => {
   else if (navigator.userAgent.includes("FilamentApp")) alert("Zum Drucken bitte die Handy-App aktualisieren (neue APK) – oder die Seite im Browser öffnen.");
   else window.print();
 });
+// ---- Rechnung als PDF (jsPDF, liegt lokal bei der App) und teilen (WhatsApp & Co.)
+function loadJsPdf() {
+  if (window.jspdf) return Promise.resolve(window.jspdf);
+  return new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "jspdf.umd.min.js";
+    sc.onload = () => ok(window.jspdf); sc.onerror = () => bad(new Error("PDF-Baustein konnte nicht geladen werden")); document.head.appendChild(sc); });
+}
+const pdfTxt = (t) => String(t ?? "").replace(/[−–]/g, "-").replace(/[^\x20-\xFF€\n]/g, "");
+async function invoicePdf(o) {
+  const { jsPDF } = await loadJsPdf(), d = new jsPDF({ unit: "mm", format: "a4" }), i = inv(), s = byUid(o.spool_uid);
+  const eur = (v) => pdfTxt(fmtEur(v).replace(/\u00a0/g, " ")), L = 20, R = 190;
+  d.setFont("helvetica", "normal"); d.setFontSize(10.5); d.setTextColor(29, 33, 40);
+  let y = 22;
+  for (const line of [i.name, ...String(i.address || "").split(",")].map((x) => x.trim()).filter(Boolean)) { d.text(pdfTxt(line), L, y); y += 5; }
+  if (i.contact) { d.setTextColor(107, 114, 128); d.text(pdfTxt(i.contact), L, y); y += 5; }
+  d.setTextColor(107, 114, 128); d.text("druck.ente", R, 22, { align: "right" });
+  y = Math.max(y, 40) + 12; d.setTextColor(29, 33, 40); d.text("An:", L, y); d.setFont("helvetica", "bold"); d.text(pdfTxt(o.customer || ""), L, y + 5);
+  y += 22; d.setFontSize(22); d.text("Rechnung", L, y);
+  const dt = /^\d{4}-\d\d-\d\d$/.test(o.invoice_date || "") ? o.invoice_date.split("-").reverse().join(".") : o.invoice_date || "";
+  d.setFont("helvetica", "normal"); d.setFontSize(10.5); d.setTextColor(107, 114, 128); d.text(pdfTxt(`Nr. ${o.invoice_no} · ${dt}`), L, y + 7);
+  y += 20; d.setTextColor(29, 33, 40); d.setFont("helvetica", "bold");
+  const C = [L, 128, 158, R];
+  d.text("Beschreibung", C[0], y); d.text("Menge", C[1], y, { align: "right" }); d.text("Einzelpreis", C[2], y, { align: "right" }); d.text("Gesamt", C[3], y, { align: "right" });
+  d.setDrawColor(229, 231, 235); d.line(L, y + 3, R, y + 3); y += 9; d.setFont("helvetica", "normal");
+  orderLines(o).forEach(([n, q, p], k) => {
+    const w = d.splitTextToSize(pdfTxt(n), 95); d.text(w, C[0], y);
+    d.text(String(q), C[1], y, { align: "right" }); d.text(eur(p), C[2], y, { align: "right" }); d.text(eur(q * p), C[3], y, { align: "right" });
+    let h = w.length * 5;
+    if (k === 0 && s) { d.setFontSize(9); d.setTextColor(107, 114, 128); d.text(pdfTxt(`${s.material || ""} · ${s.color_name || ""}`), C[0], y + h); d.setFontSize(10.5); d.setTextColor(29, 33, 40); h += 5; }
+    y += h + 3; d.line(L, y - 3, R, y - 3); y += 3;
+    if (y > 250) { d.addPage(); y = 25; }
+  });
+  for (const [lab, v] of [["Versand", +o.shipping], ["Rabatt", -(+o.discount || 0)]]) if (v) { d.text(lab, C[0], y); d.text((v < 0 ? "-" : "") + eur(Math.abs(v)), C[3], y, { align: "right" }); y += 8; }
+  y += 2; d.setFont("helvetica", "bold"); d.setFontSize(14); d.text("Gesamtbetrag", C[0], y); d.text(eur(orderTotal(o)), C[3], y, { align: "right" });
+  d.setFont("helvetica", "normal"); d.setFontSize(10.5); y += 14;
+  if (o.note) { d.setTextColor(107, 114, 128); d.text(d.splitTextToSize(pdfTxt(o.note), 170), L, y); y += 10; d.setTextColor(29, 33, 40); }
+  if (i.small) { d.text(pdfTxt("Gemäß § 19 UStG wird keine Umsatzsteuer berechnet."), L, y); y += 7; }
+  if (o.paid) { d.setTextColor(21, 128, 61); const pd = /^\d{4}-\d\d-\d\d$/.test(o.paid_date || "") ? o.paid_date.split("-").reverse().join(".") : ""; d.text(pdfTxt(`Bezahlt${pd ? " am " + pd : ""} - vielen Dank!`), L, y); }
+  else d.text("Bitte überweise den Betrag innerhalb von 14 Tagen.", L, y);
+  return d;
+}
+async function invoiceShare(o) {
+  const name = `Rechnung ${o.invoice_no}${o.customer ? " " + o.customer.replace(/[^\p{L}\p{N} _-]/gu, "") : ""}.pdf`;
+  const text = `Hallo${o.customer ? " " + o.customer : ""}, hier ist deine Rechnung ${o.invoice_no} über ${fmtEur(orderTotal(o))}.` + (o.paid ? " Danke fürs Bezahlen!" : "") + " Viele Grüße" + (inv().name ? ", " + inv().name : "");
+  let pdf;
+  try { pdf = await invoicePdf(o); } catch (e) { return toast(e.message); }
+  if (window.FMAndroid && FMAndroid.sharePdf) return FMAndroid.sharePdf(pdf.output("datauristring").split(",")[1], name, text);
+  const file = new File([pdf.output("blob")], name, { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], text }); } catch (e) { if (e.name !== "AbortError") toast("Teilen hat nicht geklappt"); }
+    return;
+  }
+  if (window.FMAndroid) { alert("Zum Teilen als PDF bitte die Handy-App aktualisieren (neue APK). Ich öffne WhatsApp jetzt mit dem Text der Rechnung."); location.href = "https://wa.me/?text=" + encodeURIComponent(text); return; }
+  pdf.save(name); toast("PDF gespeichert – jetzt in WhatsApp anhängen");
+}
+$("#pShare").addEventListener("click", () => ui.invOrder && invoiceShare(ui.invOrder));
 $("#oAdd").addEventListener("click", () => orderSheet(null));
 $("#oDone").addEventListener("change", (e) => { ui.showDone = e.target.checked; renderOrders(); });
 $("#orders").addEventListener("click", (e) => { const r = e.target.closest("[data-oid]"); if (r) { const o = (doc.orders || []).find((x) => x.uid === r.dataset.oid); if (o) orderSheet(o); } });

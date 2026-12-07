@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.18"
+APP_VERSION = "4.20"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -666,13 +666,28 @@ def order_needs(store):
     return out
 
 
+def order_lines(o):
+    """Alle Rechnungspositionen eines Auftrags: [(Text, Menge, Einzelpreis)] – Hauptteil + weitere Teile."""
+    lines = [(o.get("name") or "3D-Druck", max(o.get("qty", 1) or 1, 1), float(o.get("price", 0) or 0))]
+    for x in o.get("extras") or []:
+        if (x.get("name") or "").strip() or x.get("price"):
+            lines.append((x.get("name") or "Teil", max(x.get("qty", 1) or 1, 1), float(x.get("price", 0) or 0)))
+    return lines
+
+
+def order_total(o):
+    """Gesamtbetrag inkl. weiterer Teile, Versand und Rabatt."""
+    t = sum(q * p for _, q, p in order_lines(o)) + float(o.get("shipping", 0) or 0) - float(o.get("discount", 0) or 0)
+    return round(max(t, 0), 2)
+
+
 def customers(store):
     """[(Name, Anzahl Aufträge, Summe, offen)] – aus den Aufträgen berechnet."""
     c = {}
     for o in store.orders:
         n = (o.get("customer") or "").strip() or "(ohne Name)"
         x = c.setdefault(n, [0, 0.0, 0.0, []])
-        total = o.get("price", 0) * max(o.get("qty", 1), 1)
+        total = order_total(o)
         x[0] += 1
         x[1] += total
         if not o.get("paid"):
@@ -1175,9 +1190,8 @@ def by_usage(values, store, group):
 
 def invoice_html(st, o, spool):
     """Einfache Rechnung als HTML – im Browser drucken oder als PDF speichern."""
-    qty = max(o.get("qty", 1), 1)
-    price = o.get("price", 0)
-    desc = html_esc(o.get("name", "3D-Druck"))
+    lines = order_lines(o)
+    desc = html_esc(lines[0][0])
     if spool:
         desc += f"<br><small>{html_esc(spool.get('material', ''))} · {html_esc(spool.get('color_name', ''))}</small>"
     sender = "<br>".join(html_esc(x) for x in [st.get("inv_name", "")] + st.get("inv_address", "").split(",") if x.strip())
@@ -1185,6 +1199,12 @@ def invoice_html(st, o, spool):
     tax = ("<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>" if st.get("inv_small_business") else "")
     paid = (f"<p class='paid'>Bezahlt am {html_esc(o.get('paid_date', ''))} – vielen Dank!</p>" if o.get("paid") else
             "<p>Bitte überweise den Betrag innerhalb von 14 Tagen.</p>")
+    rows = "".join(f"<tr><td>{desc if i == 0 else html_esc(n)}</td><td>{q}</td><td>{fmt_eur(p)}</td><td>{fmt_eur(q * p)}</td></tr>"
+                   for i, (n, q, p) in enumerate(lines))
+    if o.get("shipping"):
+        rows += f"<tr><td>Versand</td><td></td><td></td><td>{fmt_eur(float(o['shipping']))}</td></tr>"
+    if o.get("discount"):
+        rows += f"<tr><td>Rabatt</td><td></td><td></td><td>−{fmt_eur(float(o['discount']))}</td></tr>"
     d = o.get("invoice_date", today())
     try:
         d = date.fromisoformat(d).strftime("%d.%m.%Y")
@@ -1200,8 +1220,8 @@ th:nth-child(n+2),td:nth-child(n+2){{text-align:right}}tfoot td{{font-weight:700
 <p style="margin-top:36px">An:<br><b>{html_esc(o.get('customer', ''))}</b></p>
 <h1>Rechnung</h1><div class="muted">Nr. {html_esc(o['invoice_no'])} · {d}</div>
 <table><thead><tr><th>Beschreibung</th><th>Menge</th><th>Einzelpreis</th><th>Gesamt</th></tr></thead>
-<tbody><tr><td>{desc}</td><td>{qty}</td><td>{fmt_eur(price)}</td><td>{fmt_eur(price * qty)}</td></tr></tbody>
-<tfoot><tr><td colspan="3">Gesamtbetrag</td><td>{fmt_eur(price * qty)}</td></tr></tfoot></table>
+<tbody>{rows}</tbody>
+<tfoot><tr><td colspan="3">Gesamtbetrag</td><td>{fmt_eur(order_total(o))}</td></tr></tfoot></table>
 {tax}{paid}</body></html>"""
 
 class Dialog(tk.Toplevel):
@@ -2954,7 +2974,7 @@ class App(tk.Tk):
             tags = ("done",) if o.get("status") == "Abgeholt" else () if ok else ("bad",)
             self.otv.insert("", "end", iid=o["uid"], tags=tags, image=self.swatch(sp.get("color", "#888888")) if sp else "",
                             values=(o.get("customer", ""), o.get("name", ""), spool_label(sp) if sp else "–", qty, check,
-                                    fmt_eur(o.get("price", 0) * qty) if o.get("price") else "",
+                                    fmt_eur(order_total(o)) if order_total(o) else "",
                                     o.get("status", ""), "✓ bezahlt" if o.get("paid") else "offen"))
         keep = [i for i in sel if self.otv.exists(i)]
         if keep:
@@ -2963,7 +2983,7 @@ class App(tk.Tk):
         for n, cnt, total, unpaid, _ in customers(st):
             self.ctv.insert("", "end", iid=n, values=(n, cnt, fmt_eur(total), fmt_eur(unpaid) if unpaid else "–"))
         running = [o for o in st.orders if o.get("status") != "Abgeholt"]
-        unpaid = sum(o.get("price", 0) * max(o.get("qty", 1), 1) for o in st.orders if not o.get("paid"))
+        unpaid = sum(order_total(o) for o in st.orders if not o.get("paid"))
         txt = f"{len(running)} laufende Aufträge" if st.orders else "Noch keine Aufträge – leg mit „+ Neuer Auftrag“ los"
         if unpaid:
             txt += f" · {fmt_eur(unpaid)} noch nicht bezahlt"

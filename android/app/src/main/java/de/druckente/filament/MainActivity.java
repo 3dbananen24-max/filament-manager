@@ -78,6 +78,36 @@ public class MainActivity extends Activity {
 
     /** Für die Web-App: Rechnung über den Android-Druckdialog drucken oder als PDF speichern. */
     public class Bridge {
+        /** Rechnungs-PDF (Base64) an WhatsApp & Co. teilen. */
+        @JavascriptInterface
+        public void sharePdf(final String b64, final String name, final String text) {
+            runOnUiThread(() -> {
+                try {
+                    String safe = (name == null ? "Rechnung.pdf" : name).replaceAll("[^\\p{L}\\p{N} ._-]", "");
+                    if (!safe.endsWith(".pdf")) safe += ".pdf";
+                    java.io.File dir = ShareProvider.dir(MainActivity.this);
+                    java.io.File[] old = dir.listFiles();
+                    if (old != null) for (java.io.File f : old) f.delete();
+                    java.io.File f = new java.io.File(dir, safe);
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                        out.write(android.util.Base64.decode(b64, android.util.Base64.DEFAULT));
+                    }
+                    Uri uri = new Uri.Builder().scheme("content").authority(ShareProvider.AUTHORITY).appendPath(safe).build();
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("application/pdf");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (text != null) send.putExtra(Intent.EXTRA_TEXT, text);
+                    send.setClipData(android.content.ClipData.newRawUri(safe, uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(send, "Rechnung teilen");
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(chooser);
+                } catch (Exception e) {
+                    android.widget.Toast.makeText(MainActivity.this, "Teilen fehlgeschlagen: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
         @JavascriptInterface
         public void print(final String title) {
             runOnUiThread(() -> {

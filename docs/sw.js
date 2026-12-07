@@ -1,6 +1,6 @@
 // Service Worker: App funktioniert auch ohne Netz (Daten kommen dann aus dem Handy-Speicher).
-const CACHE = "filament-v18";
-const SHELL = ["./", "index.html", "app.js", "manifest.webmanifest", "logo.png", "icon-192.png", "icon-512.png"];
+const CACHE = "filament-v19";
+const SHELL = ["./", "index.html", "app.js", "manifest.webmanifest", "logo.png", "icon-192.png", "icon-512.png", "jspdf.umd.min.js"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
