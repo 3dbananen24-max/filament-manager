@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Filament</string>
+    <string name="widget_desc">Lagerbestand, fast leere Spulen und letzter Druck</string>
 </resources>

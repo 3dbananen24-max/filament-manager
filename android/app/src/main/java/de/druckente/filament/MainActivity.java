@@ -108,6 +108,13 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Startbildschirm-Widget aktualisieren. */
+        @JavascriptInterface
+        public void setWidget(final String title, final String body) {
+            try { WidgetProvider.save(getApplicationContext(), title == null ? "" : title, body == null ? "" : body); }
+            catch (Exception ignored) {}
+        }
+
         @JavascriptInterface
         public void print(final String title) {
             runOnUiThread(() -> {

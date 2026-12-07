@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.20"
+APP_VERSION = "4.21"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -83,11 +83,29 @@ DEFAULT_SETTINGS = {
     "duck_voice_engine": "Natürlich", "duck_voice_name": "Katja (Frau)", "duck_sound": True, "duck_tips": True, "duck_models": True,
     "duck_models_folder": "", "duck_outfit": "Automatisch", "duck_sleep_min": 5,
     "model_folders": [], "model_meta": {},
+    "printer_price": 0, "printer_life_h": 3000,          # Maschinenzeit = Kaufpreis ÷ Nutzungsdauer
+    "flush_g": 0,                                       # Spülabfall pro Farbwechsel (g)
+    "dry_days_mat": dict(TPU=14, NYLON=7, PA=7, PC=7, PETG=30, ASA=30, ABS=60),
+    "learn": {},                                        # gelernte Abweichung Slicer ↔ Waage je Marke|Material
+    "printer_hours_offset": 0,                          # Druckstunden vor dem Programm
+    "maintenance": [],
 }
+FAIL_REASONS = ["Haftung / gelöst", "Spaghetti", "Düse verstopft", "Layer verschoben", "Filament leer / gerissen",
+                "Warping", "Stromausfall / Abbruch", "Falsche Einstellung", "Sonstiges"]
+DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reinigen", 50), ("Achsen & Führungen schmieren", 200),
+                 ("Riemenspannung prüfen", 300), ("Düse wechseln", 800), ("Schrauben nachziehen", 400)]
 
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.21": ["Druckkosten jetzt mit Maschinenzeit: Material + Strom + Verschleiß (Kaufpreis ÷ Nutzungsdauer, Einstellungen → Kosten)",
+             "Spülabfall bei Farbwechseln mit der ACE Pro wird mitgezählt, Projekte bündeln mehrere Drucke, Fotos im Verlauf",
+             "Fehldrucke mit Grund (Haftung, Spaghetti, verstopft …) und Auswertung, welche Gründe am häufigsten sind",
+             "Ich lerne aus dem Nachwiegen, wie genau der Slicer bei jeder Marke ist, und rechne danach genauer",
+             "Offen-Dauer je Material (TPU 14 Tage, Nylon/PC 7 …), Barcode (EAN) merken, Daten aus Produkt-Link übernehmen",
+             "Bewertung mit Sternen, zweifarbige Spulen, „Fehlende Etiketten“ druckt nur neue Spulen",
+             "Neuer Reiter „Auswertung“: Wartungsplan nach Druckstunden, was bald leer wird, Lagerwert & Ladenhüter, Vergleich zum Vormonat",
+             "Handy-App: alles davon beim Buchen, Barcode-Scan und ein Widget für den Startbildschirm (neue APK)"],
     "4.16": ["Fehler behoben: „Fach abschalten“ ging beim Regal „3 breit × 4 hoch“ nicht"],
     "4.15": ["Neben dem Kallax-Regal gibt es jetzt den Drucker: die vier Fächer der ACE Pro und den Spulenhalter",
              "Spulen kannst du direkt in den Drucker legen – die alte Spule kommt automatisch zurück in ihr Fach",
@@ -293,6 +311,7 @@ def merge_docs(a, b):
                              (b if newer is a else a).get("fach_off", DEFAULT_SETTINGS["fach_off"])),
             "kallax_layout": newer.get("kallax_layout") or (b if newer is a else a).get("kallax_layout") or "quer",
             "inv": copy.deepcopy(newer.get("inv") or (b if newer is a else a).get("inv") or {}),
+            "cfg": copy.deepcopy(newer.get("cfg") or (b if newer is a else a).get("cfg") or {}),
             "extra_mtime": max(a.get("extra_mtime", 0), b.get("extra_mtime", 0)),
             "next_id": max(a.get("next_id", 1), b.get("next_id", 1), top_id + 1)}
 
@@ -336,7 +355,7 @@ def achievements(store):
     cols = {(store.by_uid(x.get("spool_uid")) or {}).get("color_name", "").lower() for x in h} - {""}
     longest = max([x.get("hours", 0) for x in h], default=0)
     alive = [s for s in sp if s.get("remaining_g", 0) > 0]
-    cost = sum(x.get("cost_material", 0) + x.get("cost_power", 0) for x in h)
+    cost = sum(hist_cost(x) for x in h)
     return [
         ("Erster Druck", "Einen Druck gebucht", n >= 1, f"{n}/1"),
         ("Fleißige Ente", "10 Drucke", n >= 10, f"{n}/10"),
@@ -445,7 +464,7 @@ class Store:
         self.path = path
         self.spools, self.history, self.handled, self.queue, self.orders = [], [], [], [], []
         self.deleted, self.extra_mtime = {}, 0
-        self.settings = dict(DEFAULT_SETTINGS)
+        self.settings = copy.deepcopy(DEFAULT_SETTINGS)
         self.next_id = 1
         self._snap, self._snap_extra = {}, ""
         self.load()
@@ -491,6 +510,15 @@ class Store:
                     h["t"] = 0
                 h["t"] = min(h["t"], t - 1)          # alte Einträge zählen nicht doppelt
             h.setdefault("spool_uid", by_id.get(h.get("spool_id"), ""))
+        if not self.settings.get("label_init"):     # bestehende Spulen gelten als schon beschriftet
+            self.settings["label_init"] = True
+            for s in self.spools:
+                s.setdefault("label_printed", "vorher")
+        if not self.settings.get("maint_init"):     # Wartungsplan einmalig mit Standard-Aufgaben füllen
+            self.settings["maint_init"] = True
+            hrs = print_hours(self)
+            self.settings["maintenance"] = [{"uid": new_uid(), "name": n, "every_h": e, "last_h": hrs, "last_date": ""}
+                                            for n, e in DEFAULT_MAINT]
         if "memory" not in self.settings:          # Gedächtnis einmalig aus vorhandenen Spulen aufbauen
             self.settings["memory"] = {}
             for s in self.spools:
@@ -502,7 +530,8 @@ class Store:
     def _extra(self):
         return json.dumps([self.settings.get("memory", {}), self.settings.get("custom_brands", []),
                            self.settings.get("min_stock", []), self.settings.get("fach_off", []),
-                           self.settings.get("kallax_layout", "quer"), inv_export(self.settings)], sort_keys=True)
+                           self.settings.get("kallax_layout", "quer"), inv_export(self.settings),
+                           cfg_export(self.settings)], sort_keys=True)
 
     def snapshot(self):
         self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue + self.orders}
@@ -552,6 +581,7 @@ class Store:
                               "fach_off": self.settings.get("fach_off", []),
                               "kallax_layout": self.settings.get("kallax_layout", "quer"),
                               "inv": inv_export(self.settings),
+                              "cfg": cfg_export(self.settings),
                               "extra_mtime": self.extra_mtime, "next_id": self.next_id})
 
     def apply_doc(self, d):
@@ -567,6 +597,13 @@ class Store:
         for k, v in (d.get("inv") or {}).items():
             if k in INV_KEYS:
                 self.settings[INV_KEYS[k]] = v
+        cfg = d.get("cfg") or {}
+        if cfg.get("dry_days"):
+            self.settings["dry_days_mat"] = cfg["dry_days"]
+        if "flush_g" in cfg:
+            self.settings["flush_g"] = cfg["flush_g"]
+        if isinstance(cfg.get("learn"), dict):
+            self.settings["learn"] = cfg["learn"]
         self.next_id = d.get("next_id", self.next_id)
         self.recompute()
         self.snapshot()
@@ -622,13 +659,185 @@ def price_per_g(s):
     return (s.get("price") or 0) / w if w else 0
 
 
+def hist_cost(h):
+    """Kosten eines Drucks: Material + Strom + Maschinenzeit."""
+    return h.get("cost_material", 0) + h.get("cost_power", 0) + h.get("cost_machine", 0)
+
+
+def machine_rate(settings):
+    """€ pro Druckstunde für Maschine & Verschleiß – aus Kaufpreis ÷ Nutzungsdauer, sonst der eingetragene Wert."""
+    p, life = num(settings.get("printer_price"), 0) or 0, num(settings.get("printer_life_h"), 0) or 0
+    return p / life if p > 0 and life > 0 else (num(settings.get("sale_hourly"), 0) or 0)
+
+
+def print_hours(store):
+    return sum(h.get("hours", 0) or 0 for h in store.history) + (num(store.settings.get("printer_hours_offset"), 0) or 0)
+
+
+def learn_key(s):
+    return f"{(s or {}).get('brand', '')}|{(s or {}).get('material', '')}".lower()
+
+
+def learn_factor(settings, s):
+    """Gelernter Faktor echter Verbrauch ÷ Slicer für diese Marke + Material (1 = Slicer stimmt)."""
+    x = settings.get("learn", {}).get(learn_key(s))
+    return x["f"] if x and x.get("n", 0) >= 1 else 1.0
+
+
+def learn_from_weigh(store, s, measured):
+    """Nach dem Wiegen: vergleichen, was seit dem letzten Wiegen gebucht wurde, mit dem, was wirklich weg ist."""
+    hist = [h for h in store.history if h.get("spool_uid") == s.get("uid") and h.get("t", 0) > s.get("base_time", 0)
+            and h.get("slicer_g")]
+    booked = sum(h["grams"] - h.get("flush_g", 0) for h in hist)
+    if booked < 30:
+        return None
+    other = sum(h["grams"] for h in store.history if h.get("spool_uid") == s.get("uid")
+                and h.get("t", 0) > s.get("base_time", 0) and not h.get("slicer_g"))
+    real = s.get("base_g", 0) - measured - other - sum(h.get("flush_g", 0) for h in hist)
+    ratio = real / booked
+    if not 0.6 < ratio < 1.6:
+        return None                                     # eher ein Tippfehler oder Spule falsch gewogen
+    applied = booked / max(sum(h["slicer_g"] for h in hist), 0.1)
+    est = applied * ratio                               # echter Verbrauch ÷ Slicer-Angabe
+    L = store.settings.setdefault("learn", {})
+    k = learn_key(s)
+    old = L.get(k)
+    f = est if not old else old["f"] * 0.5 + est * 0.5
+    L[k] = {"f": round(f, 4), "n": (old or {}).get("n", 0) + 1, "d": today()}
+    return f
+
+
+def dry_limit(s, settings):
+    m = (s.get("material") or "").upper()
+    table = settings.get("dry_days_mat") or {}
+    for k in sorted(table, key=len, reverse=True):
+        if m.startswith(k.upper()):
+            return int(num(table[k], 30) or 30)
+    return settings["dry_days_sensitive"] if is_sensitive(s.get("material")) else settings["dry_days_normal"]
+
+
+def stars(n):
+    n = int(n or 0)
+    return "★" * n + "☆" * (5 - n) if n else ""
+
+
+# ----------------------------------------------------------------- Produktseite auslesen
+COLOR_WORDS = [  # (Suchwörter, Name, Farbe)
+    (("schwarz", "black"), "Schwarz", "#1b1b1b"), (("weiß", "weiss", "white"), "Weiß", "#f4f4f4"),
+    (("grau", "grey", "gray"), "Grau", "#8a8a8a"), (("silber", "silver"), "Silber", "#c0c0c0"),
+    (("gold",), "Gold", "#d4af37"), (("rot", "red"), "Rot", "#d32f2f"), (("blau", "blue"), "Blau", "#1e5bd8"),
+    (("türkis", "turquoise", "cyan"), "Türkis", "#17b8b0"), (("grün", "gruen", "green"), "Grün", "#2e9b3a"),
+    (("gelb", "yellow"), "Gelb", "#f5d000"), (("orange",), "Orange", "#f57c00"), (("lila", "violett", "purple", "violet"), "Lila", "#7b3fb5"),
+    (("pink", "rosa"), "Pink", "#ec5fa8"), (("braun", "brown"), "Braun", "#6d4c35"), (("beige", "creme", "cream"), "Beige", "#e6d3b0"),
+    (("transparent", "clear", "natur", "natural"), "Transparent", "#e8eef2"),
+]
+
+
+def _ld_products(html):
+    out = []
+    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S | re.I):
+        try:
+            data = json.loads(block.strip())
+        except ValueError:
+            continue
+        stack = data if isinstance(data, list) else [data]
+        while stack:
+            x = stack.pop()
+            if isinstance(x, dict):
+                t = x.get("@type")
+                if t == "Product" or (isinstance(t, list) and "Product" in t):
+                    out.append(x)
+                stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
+            elif isinstance(x, list):
+                stack.extend(x)
+    return out
+
+
+def guess_product(title, brands):
+    """Marke, Material, Farbe und Gewicht aus einem Produktnamen erraten."""
+    t = " " + re.sub(r"[^\w+.,ÄÖÜäöüß-]+", " ", title or "").lower() + " "
+    d = {}
+    b = [x for x in brands if re.search(r"(?<![\w])" + re.escape(x.lower()) + r"(?![\w])", t)]
+    if b:
+        d["brand"] = max(b, key=len)
+    if re.search(r"\bpla\s*\+|\bpla plus\b|\bpla pro\b", t):
+        d["material"] = "PLA+"
+    else:
+        m = [x for x in MATERIALS if x != "Sonstiges" and re.search(r"(?<![\w])" + re.escape(x.lower()) + r"(?![\w])", t)]
+        if m:
+            d["material"] = max(m, key=len)
+        if d.get("material", "").startswith("PLA") and d["material"] == "PLA":
+            for words, mat in ((("matt", "matte"), "PLA Matte"), (("silk", "seide", "seiden"), "PLA Silk"),
+                               (("high speed", "hyper", "rapid", "hs"), "PLA High Speed"), (("glow", "leucht"), "PLA Glow")):
+                if any(f" {w}" in t for w in words):
+                    d["material"] = mat
+                    break
+    hits = [(t.find(f" {w}"), name, hx) for words, name, hx in COLOR_WORDS for w in words if f" {w}" in t]
+    if hits:
+        hits.sort()
+        d["color_name"], d["color"] = hits[0][1], hits[0][2]
+        if len({h[1] for h in hits}) >= 2 and any(w in t for w in ("dual", "zweifarb", "tri", "rainbow", "regenbogen", "gradient", "verlauf")):
+            d["color2"] = next(h[2] for h in hits if h[1] != d["color_name"])
+            d["color_name"] += "/" + next(h[1] for h in hits if h[1] != d["color_name"])
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*kg\b", t)
+    if m:
+        d["net_g"] = float(m.group(1).replace(",", ".")) * 1000
+    else:
+        m = re.search(r"\b(\d{3,4})\s*g\b", t)
+        if m and 200 <= int(m.group(1)) <= 5000:
+            d["net_g"] = float(m.group(1))
+    return d
+
+
+def product_from_url(url, brands):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36", "Accept-Language": "de-DE,de;q=0.9"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        html = r.read(3_000_000).decode(r.headers.get_content_charset() or "utf-8", "ignore")
+    title, price, brand, color, ean = "", None, "", "", ""
+    for p in _ld_products(html):
+        title = title or str(p.get("name") or "")
+        b = p.get("brand")
+        brand = brand or (b.get("name", "") if isinstance(b, dict) else str(b or ""))
+        color = color or str(p.get("color") or "")
+        ean = ean or str(p.get("gtin13") or p.get("gtin") or p.get("ean") or "")
+        offers = p.get("offers")
+        for o in (offers if isinstance(offers, list) else [offers]):
+            if isinstance(o, dict) and price is None:
+                v = o.get("price") or o.get("lowPrice")
+                if v is not None:
+                    price = num(str(v))
+    if not title:
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', html, re.I) or \
+            re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+        title = m.group(1).strip() if m else ""
+    if price is None:
+        m = re.search(r'(?:product:price:amount|itemprop=["\']price)["\'][^>]*content=["\']([\d.,]+)', html, re.I)
+        if m:
+            price = num(m.group(1).replace(",", ".") if m.group(1).count(",") == 1 and "." not in m.group(1) else m.group(1).replace(",", ""))
+    import html as _html
+    title = _html.unescape(re.sub(r"\s+", " ", title))
+    if not title and price is None:
+        return None
+    d = guess_product(f"{brand} {title} {color}", brands)
+    if brand:
+        known = next((b for b in brands if b.lower() == brand.lower()), None)
+        d["brand"] = known or brand
+    if price:
+        d["price"] = round(price, 2)
+    if len(re.sub(r"\D", "", ean)) >= 8:
+        d["ean"] = re.sub(r"\D", "", ean)
+    d["title"], d["shop_url"] = title, url
+    return d
+
+
 # ----------------------------------------------------------------- Verkaufen
 def sale_price(settings, spool, grams, hours):
     """Preisvorschlag pro Stück: Filament + Strom + Fehldruck-Aufschlag + Druckstunden, dann Gewinnaufschlag."""
     mat = grams * (price_per_g(spool) if spool else 0.02)
     power = hours * settings.get("printer_watts", 120) / 1000 * settings.get("power_price_kwh", 0.35)
     base = (mat + power) * (1 + settings.get("failure_markup_pct", 0) / 100)
-    machine = hours * settings.get("sale_hourly", 0)
+    machine = hours * machine_rate(settings)
     total = (base + machine) * (1 + settings.get("sale_profit_pct", 0) / 100)
     return {"material": mat, "power": power, "machine": machine, "cost": base + machine,
             "price": round(total * 2 + 0.4999) / 2 if total > 0 else 0}     # auf 50 Cent aufrunden
@@ -640,7 +849,15 @@ INV_KEYS = {"name": "inv_name", "address": "inv_address", "contact": "inv_contac
 
 def inv_export(settings):
     """Absender & Verkaufsrechner – wird mit dem Handy synchronisiert."""
-    return {k: settings.get(v, DEFAULT_SETTINGS[v]) for k, v in INV_KEYS.items()}
+    d = {k: settings.get(v, DEFAULT_SETTINGS[v]) for k, v in INV_KEYS.items()}
+    d["hourly"] = round(machine_rate(settings), 4)
+    return d
+
+
+def cfg_export(settings):
+    """Einstellungen, die auch die Handy-App braucht."""
+    return {"dry_days": settings.get("dry_days_mat", {}), "flush_g": settings.get("flush_g", 0),
+            "learn": settings.get("learn", {})}
 
 
 def next_invoice_no(orders, counter=1, year=None):
@@ -756,7 +973,7 @@ def dry_status(s, settings):
         days = (date.today() - date.fromisoformat(ref)).days
     except ValueError:
         days = 0
-    limit = settings["dry_days_sensitive"] if is_sensitive(s.get("material")) else settings["dry_days_normal"]
+    limit = dry_limit(s, settings)
     return days, days > limit and s.get("remaining_g", 0) > 0
 
 
@@ -817,6 +1034,10 @@ def parse_gcode_text(t):
         if m:
             r["hours"] = int(m.group(1)) / 3600
 
+    m = re.search(r";\s*total filament changes?\s*[=:]\s*(\d+)", t, re.I) or \
+        re.search(r";\s*filament change times\s*[=:]\s*(\d+)", t, re.I)
+    if m:
+        r["changes"] = int(m.group(1))                                         # Farbwechsel (ACE Pro / AMS)
     m = re.search(r";\s*filament_type\s*=\s*([^\n;]+)", t, re.I)
     if m:
         r["material"] = m.group(1).strip()
@@ -1303,6 +1524,11 @@ class SpoolDialog(Dialog):
         self.swatch = tk.Label(cf, width=4, bg=self.color, relief="solid", bd=1)
         self.swatch.pack(side="left")
         ttk.Button(cf, text="Farbe wählen …", command=self.pick).pack(side="left", padx=8)
+        self.color2 = s.get("color2", "")
+        self.swatch2 = tk.Label(cf, width=4, bg=self.color2 or self.app.pal["card"], relief="solid", bd=1)
+        self.swatch2.pack(side="left")
+        ttk.Button(cf, text="2. Farbe …", command=self.pick2).pack(side="left", padx=(6, 2))
+        ttk.Button(cf, text="✕", width=3, command=self.clear2).pack(side="left")
         self.field("Farbmuster", widget=cf)
 
         lc = ttk.Combobox(self.body, values=by_usage(parent.store.locations(), st, "location"), width=28)
@@ -1341,7 +1567,22 @@ class SpoolDialog(Dialog):
             self.after(50, self.suggest)
         self.e_dried = self.field("Zuletzt getrocknet (JJJJ-MM-TT)", s.get("dried", ""))
         self.e_note = self.field("Notiz", s.get("note", ""))
-        self.e_shop = self.field("Shop-Link (zum Nachkaufen)", s.get("shop_url", ""))
+        sf = ttk.Frame(self.body)
+        self.v_shop = tk.StringVar(value=s.get("shop_url", ""))
+        ttk.Entry(sf, textvariable=self.v_shop, width=34).pack(side="left")
+        ttk.Button(sf, text="Daten aus Link", command=self.from_link).pack(side="left", padx=(6, 0))
+        self.field("Shop-/Produkt-Link", widget=sf)
+        rf = ttk.Frame(self.body)
+        self.c_rate = ttk.Combobox(rf, values=["–", "★", "★★", "★★★", "★★★★", "★★★★★"], state="readonly", width=8)
+        self.c_rate.set("★" * int(s.get("rating") or 0) or "–")
+        self.c_rate.pack(side="left")
+        ttk.Label(rf, text="   Barcode (EAN)").pack(side="left")
+        self.v_ean = tk.StringVar(value=s.get("ean", ""))
+        e_ean = ttk.Entry(rf, textvariable=self.v_ean, width=16)
+        e_ean.pack(side="left", padx=6)
+        e_ean.bind("<FocusOut>", lambda e: self.from_ean())
+        e_ean.bind("<Return>", lambda e: (self.from_ean(), "break")[1])
+        self.field("Bewertung", widget=rf)
         self.ordered = tk.BooleanVar(value=bool(s.get("ordered")))
         self.field("Bestellung", widget=ttk.Checkbutton(self.body, text="Bestellt – noch unterwegs", variable=self.ordered))
         if self.is_new:
@@ -1396,6 +1637,79 @@ class SpoolDialog(Dialog):
             self.color = c
             self.swatch.config(bg=c)
 
+    def pick2(self):
+        c = colorchooser.askcolor(color=self.color2 or self.color, parent=self, title="Zweite Farbe (Dual / Verlauf)")[1]
+        if c:
+            self.color2 = c
+            self.swatch2.config(bg=c)
+
+    def clear2(self):
+        self.color2 = ""
+        self.swatch2.config(bg=self.app.pal["card"])
+
+    def fill(self, d, msg):
+        """Gefundene Daten in die Felder übernehmen (nur was gefunden wurde)."""
+        if d.get("brand"):
+            self.e_brand.set(d["brand"])
+        if d.get("material"):
+            self.e_mat.set(d["material"])
+        if d.get("color_name"):
+            self.e_cname.var.set(d["color_name"])
+            self.apply_color()
+        if d.get("color"):
+            self.color = d["color"]
+            self.swatch.config(bg=self.color)
+        if d.get("color2"):
+            self.color2 = d["color2"]
+            self.swatch2.config(bg=self.color2)
+        for key, entry in (("net_g", self.e_net), ("empty_g", self.e_empty), ("price", self.e_price)):
+            if d.get(key):
+                entry.var.set(f"{d[key]:g}".replace(".", ","))
+        if d.get("temp_nozzle") and not self.v_tn.get():
+            self.v_tn.set(f"{d['temp_nozzle']:g}")
+        if d.get("temp_bed") and not self.v_tb.get():
+            self.v_tb.set(f"{d['temp_bed']:g}")
+        if d.get("shop_url") and not self.v_shop.get().strip():
+            self.v_shop.set(d["shop_url"])
+        if d.get("ean") and not self.v_ean.get().strip():
+            self.v_ean.set(d["ean"])
+            self._ean_done = d["ean"]
+        self.apply_memory()
+        messagebox.showinfo(APP_NAME, msg, parent=self)
+
+    def from_ean(self):
+        code = re.sub(r"\D", "", self.v_ean.get())
+        if not self.is_new or len(code) < 8 or getattr(self, "_ean_done", "") == code:
+            return
+        self._ean_done = code
+        same = [x for x in self.store.spools if re.sub(r"\D", "", x.get("ean", "")) == code]
+        if same:
+            x = same[-1]
+            self.fill({k: x.get(k) for k in ("brand", "material", "color_name", "color", "color2", "net_g", "empty_g", "price",
+                                              "temp_nozzle", "temp_bed", "shop_url")},
+                      f"Diesen Barcode kenne ich: {spool_label(x)}.\nAlle Werte sind übernommen – bitte kurz prüfen.")
+
+    def from_link(self):
+        url = self.v_shop.get().strip()
+        if not url.lower().startswith("http"):
+            messagebox.showinfo(APP_NAME, "Bitte zuerst den Link zur Produktseite einfügen (beginnt mit https://).", parent=self)
+            return
+        self.config(cursor="watch")
+        self.update()
+        err = ""
+        try:
+            d = product_from_url(url, all_brands(self.store))
+        except Exception as e:
+            d, err = None, f":\n{e}"
+        self.config(cursor="")
+        if not d:
+            messagebox.showwarning(APP_NAME, "Die Seite ließ sich nicht auslesen" + (err or ".") +
+                                   "\n\nManche Shops (z. B. Amazon) sperren das – dann bitte die Werte von Hand eintragen.", parent=self)
+            return
+        found = ", ".join(k for k, v in (("Marke", d.get("brand")), ("Material", d.get("material")), ("Farbe", d.get("color_name")),
+                                         ("Gewicht", d.get("net_g")), ("Preis", d.get("price"))) if v)
+        self.fill(d, f"Aus dem Link übernommen: {found or 'leider nichts Brauchbares'}.\n\n„{d.get('title', '')[:90]}“\n\nBitte kurz prüfen.")
+
     def ok(self):
         net, rest = num(self.e_net.var.get()), num(self.e_rest.var.get())
         empty, price = num(self.e_empty.var.get(), 0), num(self.e_price.var.get(), 0)
@@ -1420,7 +1734,9 @@ class SpoolDialog(Dialog):
                        "dried": dried, "note": self.e_note.var.get().strip(), "sealed": self.sealed.get(),
                        "temp_nozzle": num(self.v_tn.get(), 0) or 0, "temp_bed": num(self.v_tb.get(), 0) or 0,
                        "fach": "" if self.c_fach.get() == "–" else self.c_fach.get(),
-                       "shop_url": self.e_shop.var.get().strip(), "ordered": self.ordered.get()}
+                       "shop_url": self.v_shop.get().strip(), "ordered": self.ordered.get(),
+                       "color2": self.color2, "rating": len(self.c_rate.get().replace("–", "")),
+                       "ean": re.sub(r"\D", "", self.v_ean.get())}
         if self.result["ordered"]:
             self.result["sealed"] = True
         self.destroy()
@@ -1453,12 +1769,24 @@ class UseDialog(Dialog):
         self.e_name = self.field("Druck / Modell", "")
         self.e_g = self.field("Verbrauch (g)", "")
         self.e_h = self.field("Druckzeit", widget=DurationEntry(self.body, 0, self.update_info))
+        self.e_flush = self.field("Spülabfall Farbwechsel (g)", "0", width=8)
+        self.e_flush.grid(sticky="w")
+        self.e_flush.var.trace_add("write", self.update_info)
+        self.v_learn = tk.BooleanVar(value=True)
+        self.cb_learn = ttk.Checkbutton(self.body, text="", variable=self.v_learn, command=self.update_info)
+        self.field("", widget=self.cb_learn)
+        self.cb_learn.grid_remove()
+        projects = sorted({h.get("project", "") for h in parent.store.history if h.get("project")}, key=str.lower)
+        self.c_proj = ttk.Combobox(self.body, values=projects, width=38)
+        self.field("Projekt (optional)", widget=self.c_proj)
         ff = ttk.Frame(self.body)
         self.v_fail, self.v_pct = tk.BooleanVar(value=False), tk.StringVar(value="50")
         ttk.Checkbutton(ff, text="Fehldruck / abgebrochen bei", variable=self.v_fail,
                         command=self.update_info).pack(side="left")
         ttk.Entry(ff, textvariable=self.v_pct, width=5).pack(side="left", padx=4)
-        ttk.Label(ff, text="%").pack(side="left")
+        ttk.Label(ff, text="%   Grund:").pack(side="left")
+        self.c_reason = ttk.Combobox(ff, values=FAIL_REASONS, width=22)
+        self.c_reason.pack(side="left", padx=4)
         self.v_pct.trace_add("write", self.update_info)
         self.field("", widget=ff)
         self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
@@ -1501,6 +1829,9 @@ class UseDialog(Dialog):
         self.e_g.var.set(f"{info['grams']:.1f}".replace(".", ","))
         if info.get("hours"):
             self.e_h.set_hours(info["hours"])
+        fg = num(self.settings.get("flush_g"), 0) or 0
+        if info.get("changes") and fg:
+            self.e_flush.var.set(f"{info['changes'] * fg:g}".replace(".", ","))
         if suggest and self.spools:
             s = suggest_spool(self.spools, info, self.spool())
             if s in self.spools:
@@ -1513,28 +1844,47 @@ class UseDialog(Dialog):
             self.src.config(text=self.src.cget("text") + f" · {info['color']}")
         self.update_info()
 
+    def factor(self):
+        """Gelernte Korrektur nur für Werte aus der Slicer-Datei."""
+        s, fi = self.spool(), self.file_info
+        if not fi.get("path") or not s:
+            return 1.0
+        return learn_factor(self.settings, s) if self.v_learn.get() else 1.0
+
     def calc(self):
         g = num(self.e_g.var.get(), 0) or 0
         h = self.e_h.hours()
+        g *= self.factor()
+        flush = max(num(self.e_flush.var.get(), 0) or 0, 0)
         if getattr(self, "v_fail", None) and self.v_fail.get():          # nur der gedruckte Anteil zählt
             pct = max(0, min(100, num(self.v_pct.get(), 100) or 0)) / 100
-            g, h = g * pct, h * pct
+            g, h, flush = g * pct, h * pct, flush * pct
+        g += flush
         s = self.spool()
         mat = g * price_per_g(s) if s else 0
         power = h * self.settings["printer_watts"] / 1000 * self.settings["power_price_kwh"]
-        return g, h, mat, power
+        machine = h * machine_rate(self.settings)
+        return g, h, mat, power, machine, flush
 
     def update_info(self, *_):
         s = self.spool()
         if not s:
             self.info.config(text="Keine Spule vorhanden – bitte zuerst eine anlegen.")
             return
-        g, h, mat, power = self.calc()
+        f = learn_factor(self.settings, s) if self.file_info.get("path") else 1.0
+        if abs(f - 1) >= 0.005:
+            self.cb_learn.config(text=f"Gelernte Korrektur nutzen: echter Verbrauch bei {s.get('brand', '')} {s.get('material', '')} "
+                                      f"ist {abs(f - 1) * 100:.0f} % {'höher' if f > 1 else 'niedriger'} als der Slicer sagt")
+            self.cb_learn.grid()
+        else:
+            self.cb_learn.grid_remove()
+        g, h, mat, power, machine, flush = self.calc()
         rest = s["remaining_g"] - g
-        lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} = {fmt_eur(mat + power)}",
-                 f"Danach Rest auf der Spule: {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
+        lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} + Maschine {fmt_eur(machine)} = {fmt_eur(mat + power + machine)}",
+                 f"Es werden {fmt_g(g)} abgezogen" + (f" (davon {fmt_g(flush)} Spülabfall)" if flush else "") +
+                 f" · danach Rest {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
         if getattr(self, "v_fail", None) and self.v_fail.get():
-            lines.insert(0, f"Fehldruck – es werden nur {fmt_g(g)} abgezogen.")
+            lines.insert(0, "Fehldruck – es zählt nur der gedruckte Anteil.")
         if s.get("sealed"):
             lines.append("Diese Spule ist noch eingeschweißt – sie wird beim Buchen als geöffnet markiert.")
         fm = (self.file_info.get("material") or "").upper().split()
@@ -1544,16 +1894,26 @@ class UseDialog(Dialog):
 
     def ok(self):
         s = self.spool()
-        g, h, mat, power = self.calc()
+        g, h, mat, power, machine, flush = self.calc()
         if not s:
             return
         if g <= 0:
             messagebox.showwarning(APP_NAME, "Bitte den Verbrauch in Gramm eingeben.", parent=self)
             return
+        failed = bool(self.v_fail.get())
+        pct = (max(0, min(100, num(self.v_pct.get(), 100) or 0)) if failed else 100)
         self.result = {"spool": s, "name": self.e_name.var.get().strip() or "Druck", "grams": g, "hours": h,
-                       "cost_material": round(mat, 4), "cost_power": round(power, 4),
-                       "failed": bool(self.v_fail.get()), "pct": num(self.v_pct.get(), 100) if self.v_fail.get() else 100,
-                       "file": self.file_info.get("path", "")}
+                       "cost_material": round(mat, 4), "cost_power": round(power, 4), "cost_machine": round(machine, 4),
+                       "failed": failed, "pct": pct, "file": self.file_info.get("path", "")}
+        if flush:
+            self.result["flush_g"] = round(flush, 2)
+        if self.c_proj.get().strip():
+            self.result["project"] = self.c_proj.get().strip()
+        if failed and self.c_reason.get().strip():
+            self.result["fail_reason"] = self.c_reason.get().strip()
+        fi = self.file_info
+        if fi.get("path") and fi.get("grams") and abs((num(self.e_g.var.get(), 0) or 0) - round(fi["grams"], 1)) < 0.06:
+            self.result["slicer_g"] = round(fi["grams"] * pct / 100, 2)      # für „Slicer gegen Waage“
         self.destroy()
 
 
@@ -1729,6 +2089,7 @@ class App(tk.Tk):
         self.build_models()
         self.build_history()
         self.build_stats()
+        self.build_insights()
         self.build_calc()
         self.build_settings()
         self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()), add="+")
@@ -1923,16 +2284,23 @@ class App(tk.Tk):
             self.lbl_sync.config(text=text)
         self.set_status(text)
 
-    def swatch(self, color):
-        if color not in self.swatches:
+    def swatch(self, color, color2=""):
+        key = f"{color}|{color2}"
+        if key not in self.swatches:
             img = tk.PhotoImage(width=18, height=18)
             img.put("#555555", to=(0, 0, 18, 18))
             try:
                 img.put(color, to=(1, 1, 17, 17))
             except tk.TclError:
                 img.put("#888888", to=(1, 1, 17, 17))
-            self.swatches[color] = img
-        return self.swatches[color]
+            if color2:                                  # zweifarbig: untere rechte Hälfte in der 2. Farbe
+                try:
+                    for y in range(1, 17):
+                        img.put(color2, to=(max(1, 17 - y), y, 17, y + 1))
+                except tk.TclError:
+                    pass
+            self.swatches[key] = img
+        return self.swatches[key]
 
     def make_tree(self, parent, cols, heads, widths, right=(), tree=False):
         wrap = ttk.Frame(parent)
@@ -1973,7 +2341,8 @@ class App(tk.Tk):
         self.search = tk.StringVar()
         self.search.trace_add("write", lambda *_: self.refresh())
         ttk.Button(top, text="CSV-Export", command=self.export_csv).pack(side="right", padx=(10, 0))
-        ttk.Button(top, text="QR-Etiketten", command=self.qr_labels).pack(side="right", padx=(10, 0))
+        ttk.Button(top, text="Fehlende Etiketten", command=self.qr_missing).pack(side="right", padx=(10, 0))
+        ttk.Button(top, text="QR-Etiketten", command=lambda: self.qr_labels()).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Musterplättchen", command=self.make_swatches).pack(side="right", padx=(10, 0))
         if date.today().month == 12 and date.today().day <= 26:
             ttk.Button(top, text="🎄 Adventskalender", command=self.advent_dialog).pack(side="right", padx=(10, 0))
@@ -1996,9 +2365,9 @@ class App(tk.Tk):
         ttk.Button(btns, text="Duplizieren", command=self.dup_spool).pack(side="left", padx=6)
         ttk.Button(btns, text="Löschen", command=self.del_spool).pack(side="left")
 
-        cols = ("id", "farbe", "material", "hersteller", "fach", "ort", "rest", "fuellung", "trocken", "temp", "preis", "notiz")
-        heads = ("#", "Farbe", "Material", "Hersteller", "Fach", "Lagerort", "Rest", "Füllstand", "Trocken seit", "°C", "€/kg", "Notiz")
-        widths = (36, 105, 80, 90, 44, 90, 70, 175, 115, 70, 52, 90)
+        cols = ("id", "farbe", "material", "hersteller", "fach", "ort", "rest", "fuellung", "trocken", "temp", "preis", "bew", "notiz")
+        heads = ("#", "Farbe", "Material", "Hersteller", "Fach", "Lagerort", "Rest", "Füllstand", "Trocken seit", "°C", "€/kg", "Bewertung", "Notiz")
+        widths = (36, 105, 80, 90, 44, 90, 70, 175, 115, 70, 52, 78, 90)
         self.tv = self.make_tree(f, cols, heads, widths, right=("id", "rest", "preis"), tree=True)
         self.tv.configure(selectmode="extended")
         self.tv.bind("<Button-3>", self.stock_menu)
@@ -2175,9 +2544,15 @@ class App(tk.Tk):
             r = WeighDialog(self, s).show()
             if r:
                 s["empty_g"] = r["empty_g"]
+                f = learn_from_weigh(self.store, s, r["remaining_g"])
                 self.store.set_rest(s, r["remaining_g"])
                 self.persist()
-                self.set_status(f"{spool_label(s)}: Rest auf {fmt_g(s['remaining_g'])} gesetzt.")
+                msg = f"{spool_label(s)}: Rest auf {fmt_g(s['remaining_g'])} gesetzt."
+                if f:
+                    msg += (f" Gelernt: {s.get('brand', '')} {s.get('material', '')} verbraucht etwa "
+                            f"{abs(f - 1) * 100:.0f} % {'mehr' if f >= 1 else 'weniger'} als der Slicer sagt.")
+                    self.duck.say(f"Ich hab was gelernt! Bei {s.get('brand', '')} {s.get('material', '')} rechne ich ab jetzt genauer. 🦆⚖️", 6)
+                self.set_status(msg)
 
     CSV_COLS = ["Marke", "Material", "Farbe", "Farbcode", "Netto g", "Rest g", "Preis €", "Leerspule g",
                 "Düse °C", "Bett °C", "Eingeschweißt", "Fach", "Lagerort", "Notiz"]
@@ -2254,7 +2629,8 @@ class App(tk.Tk):
             return
         low = [s for s in self.store.spools if 0 < s["remaining_g"] < st["low_threshold_g"]]
         dry = [(s, dry_status(s, st)[0]) for s in self.store.spools if dry_status(s, st)[1]]
-        if not low and not dry:
+        maint = self.maint_due()
+        if not low and not dry and not maint:
             return
         lines = []
         if low:
@@ -2263,6 +2639,9 @@ class App(tk.Tk):
         if dry:
             lines.append("\nTrocknen fällig:")
             lines += [f"   • {spool_label(s)} – seit {d} Tagen" for s, d in dry[:8]]
+        if maint:
+            lines.append("\nWartung fällig (Reiter „Auswertung“):")
+            lines += [f"   • {m['name']}" for m in maint[:6]]
         lines.append("\n(Abschalten unter Einstellungen)")
         messagebox.showwarning(APP_NAME, "\n".join(lines))
 
@@ -2538,7 +2917,7 @@ class App(tk.Tk):
                                        if inside[0].get("fach_prev") else "")) if inside else "Frei – mit „Spule hierher legen“ einlegen.")
             self.rg_toggle.config(text="Zurück ins Regal")
             for sp in inside:
-                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
+                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888"), sp.get("color2", "")),
                                     values=(spool_label(sp), fmt_g(sp["remaining_g"])))
         elif self.rg_sel:
             inside = fach_spools(st.spools, self.rg_sel)
@@ -2551,7 +2930,7 @@ class App(tk.Tk):
                 self.rg_info.config(text=f"{len(inside)} von {cap} Plätzen belegt · " + (f"{free} frei" if free > 0 else "voll"))
                 self.rg_toggle.config(text="Fach abschalten")
             for sp in inside:
-                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888")),
+                self.rg_list.insert("", "end", iid=sp["uid"], image=self.swatch(sp.get("color", "#888"), sp.get("color2", "")),
                                     values=(spool_label(sp), fmt_g(sp["remaining_g"])))
 
 
@@ -3381,7 +3760,7 @@ class App(tk.Tk):
             m.add_separator()
             m.add_command(label="Verlauf dieser Spule", command=lambda: self.show_spool_history(s))
             m.add_command(label="Im Regal zeigen", command=lambda: self.show_in_regal(s))
-            m.add_command(label="QR-Etikett drucken", command=self.qr_labels)
+            m.add_command(label="QR-Etikett drucken", command=lambda: self.qr_labels())
             m.add_command(label="Musterplättchen erstellen (STL)", command=self.make_swatches)
             m.add_command(label="Mindestbestand festlegen …", command=lambda: self.min_stock_dialog(s))
             m.add_command(label="Preisverlauf dieser Sorte", command=lambda: self.price_history(s))
@@ -3447,9 +3826,18 @@ class App(tk.Tk):
         self.nb.select(self.tab_regal)
         self.draw_regal()
 
-    def qr_labels(self):
-        sel = [self.store.get(int(i)) for i in self.tv.selection()]
-        spools = [s for s in sel if s] or sorted(self.store.spools, key=lambda s: s["id"])
+    def qr_missing(self):
+        spools = sorted([s for s in self.store.spools if not s.get("label_printed") and s.get("remaining_g", 0) > 0
+                         and not s.get("ordered")], key=lambda s: s["id"])
+        if not spools:
+            messagebox.showinfo(APP_NAME, "Alle Spulen haben schon ein Etikett. 🦆")
+            return
+        self.qr_labels(spools)
+
+    def qr_labels(self, spools=None):
+        if not spools:
+            sel = [self.store.get(int(i)) for i in self.tv.selection()]
+            spools = [s for s in sel if s] or sorted(self.store.spools, key=lambda s: s["id"])
         if not spools:
             return
         cards = "".join(
@@ -3469,6 +3857,9 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         with open(out, "w", encoding="utf-8") as f:
             f.write(page)
         webbrowser.open("file:///" + out.replace("\\", "/"))
+        for s in spools:
+            s["label_printed"] = today()
+        self.persist()
         self.set_status(f"{len(spools)} QR-Etikett(en) im Browser geöffnet – dort mit Strg+P drucken.")
 
     def make_swatches(self):
@@ -3581,14 +3972,142 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         self.lbl_hist = ttk.Label(top, text="", style="H2.TLabel")
         self.lbl_hist.pack(side="left")
         ttk.Button(top, text="Eintrag rückgängig machen", command=self.undo_hist).pack(side="right")
-        self.h_filter = ttk.Combobox(top, state="readonly", width=34)
+        self.h_filter = ttk.Combobox(top, state="readonly", width=30)
         self.h_filter.pack(side="right", padx=10)
         self.h_filter.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         ttk.Label(top, text="Spule:").pack(side="right")
-        cols = ("datum", "druck", "spule", "gramm", "zeit", "kosten")
-        heads = ("Datum", "Druck", "Spule", "Gramm", "Zeit", "Kosten")
-        self.htv = self.make_tree(f, cols, heads, (130, 240, 260, 80, 100, 90), right=("gramm", "zeit", "kosten"))
+        self.h_proj = ttk.Combobox(top, state="readonly", width=20)
+        self.h_proj.pack(side="right", padx=10)
+        self.h_proj.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        ttk.Label(top, text="Projekt:").pack(side="right")
+        bar_ = ttk.Frame(f)
+        bar_.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar_, text="📷 Foto hinzufügen", command=self.hist_photo_add).pack(side="left")
+        ttk.Button(bar_, text="Foto ansehen", command=self.hist_photo_show).pack(side="left", padx=6)
+        ttk.Button(bar_, text="Projekt zuordnen …", command=self.hist_set_project).pack(side="left")
+        ttk.Button(bar_, text="Projekte-Übersicht", command=self.projects_dialog).pack(side="left", padx=6)
+        cols = ("datum", "druck", "projekt", "spule", "gramm", "zeit", "mat", "strom", "masch", "kosten")
+        heads = ("Datum", "Druck", "Projekt", "Spule", "Gramm", "Zeit", "Material", "Strom", "Maschine", "Kosten")
+        self.htv = self.make_tree(f, cols, heads, (120, 220, 110, 220, 70, 90, 70, 60, 70, 80),
+                                  right=("gramm", "zeit", "mat", "strom", "masch", "kosten"))
         self.htv.tag_configure("failed", foreground="#dc2626")
+        self.htv.bind("<Double-1>", lambda e: self.hist_photo_show(quiet=True))
+        ttk.Label(f, text="📷 = Foto vorhanden (Doppelklick öffnet es) · Spülabfall und Fehldruck-Grund stehen hinter dem Namen",
+                  style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
+
+    def hist_sel(self):
+        sel = self.htv.selection()
+        h = next((x for x in self.store.history if x.get("uid") == (sel[0] if sel else "")), None)
+        if not h:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst einen Druck im Verlauf auswählen.")
+        return h
+
+    def hist_photo_add(self):
+        h = self.hist_sel()
+        if not h:
+            return
+        p = filedialog.askopenfilename(title="Foto vom Druck wählen",
+                                       filetypes=[("Bilder", "*.jpg *.jpeg *.png *.webp *.heic *.gif"), ("Alle Dateien", "*.*")])
+        if not p:
+            return
+        folder = os.path.join(data_dir(), "Fotos")
+        os.makedirs(folder, exist_ok=True)
+        ext = os.path.splitext(p)[1].lower() or ".jpg"
+        dest = os.path.join(folder, f"{h['uid']}_{len(h.get('photos', [])) + 1}{ext}")
+        try:
+            import shutil
+            shutil.copy2(p, dest)
+        except OSError as e:
+            messagebox.showerror(APP_NAME, f"Foto konnte nicht kopiert werden:\n{e}")
+            return
+        h.setdefault("photos", []).append(os.path.basename(dest))
+        self.persist()
+        self.set_status(f"Foto zu „{h.get('name', 'Druck')}“ gespeichert (Ordner Fotos).")
+        self.duck.say("Schickes Teil! Foto ist im Verlauf. 📷🦆", 4)
+
+    def hist_photo_show(self, quiet=False):
+        sel = self.htv.selection()
+        h = next((x for x in self.store.history if x.get("uid") == (sel[0] if sel else "")), None)
+        if not h:
+            if not quiet:
+                self.hist_sel()
+            return
+        files = [os.path.join(data_dir(), "Fotos", n) for n in h.get("photos", [])]
+        files = [x for x in files if os.path.exists(x)]
+        if not files:
+            if not quiet:
+                messagebox.showinfo(APP_NAME, "Zu diesem Druck gibt es auf diesem PC noch kein Foto.")
+            return
+        for x in files:
+            try:
+                os.startfile(x)
+            except (AttributeError, OSError):
+                webbrowser.open("file:///" + x.replace("\\", "/"))
+
+    def hist_set_project(self):
+        h = self.hist_sel()
+        if not h:
+            return
+        d = Dialog(self, "Projekt zuordnen")
+        projects = sorted({x.get("project", "") for x in self.store.history if x.get("project")}, key=str.lower)
+        cb = ttk.Combobox(d.body, values=projects, width=30)
+        cb.set(h.get("project", ""))
+        d.field("Projekt (leer = keins)", widget=cb)
+
+        def ok():
+            v = cb.get().strip()
+            if v:
+                h["project"] = v
+            else:
+                h.pop("project", None)
+            d.destroy()
+            self.persist()
+        d.ok = ok
+        d.buttons("Speichern")
+        cb.focus_set()
+        d.show()
+
+    def projects_dialog(self):
+        groups = {}
+        for h in self.store.history:
+            if h.get("project"):
+                g = groups.setdefault(h["project"], {"n": 0, "g": 0, "h": 0, "c": 0, "f": 0, "last": ""})
+                g["n"] += 1
+                g["g"] += h.get("grams", 0)
+                g["h"] += h.get("hours", 0) or 0
+                g["c"] += hist_cost(h)
+                g["f"] += 1 if h.get("failed") else 0
+                g["last"] = max(g["last"], h.get("date", ""))
+        d = Dialog(self, "Projekte")
+        if not groups:
+            ttk.Label(d.body, text="Noch keine Projekte. Beim Buchen unter „Projekt“ einen Namen eintragen\n"
+                                   "oder im Verlauf „Projekt zuordnen …“ – dann werden die Drucke hier zusammengezählt.",
+                      justify="left").grid(row=0, column=0, sticky="w")
+        else:
+            tv = ttk.Treeview(d.body, columns=("p", "n", "g", "h", "c", "l"), show="headings", height=min(len(groups) + 1, 14))
+            for c, t, w in (("p", "Projekt", 200), ("n", "Drucke", 70), ("g", "Filament", 90), ("h", "Druckzeit", 100),
+                            ("c", "Kosten", 90), ("l", "Zuletzt", 120)):
+                tv.heading(c, text=t)
+                tv.column(c, width=w, anchor="w" if c in ("p", "l") else "e")
+            for name, g in sorted(groups.items(), key=lambda x: x[1]["last"], reverse=True):
+                tv.insert("", "end", values=(name, f"{g['n']}" + (f" ({g['f']}✗)" if g["f"] else ""), fmt_g(g["g"]),
+                                             fmt_h(g["h"]) if g["h"] else "", fmt_eur(g["c"]), g["last"][:10]))
+
+            def show(e):
+                it = tv.focus()
+                if it:
+                    p = tv.item(it, "values")[0]
+                    d.destroy()
+                    self.h_proj.set(p)
+                    self.nb.select(self.tab_hist)
+                    self.refresh()
+            tv.bind("<Double-1>", show)
+            tv.grid(row=0, column=0, sticky="nsew")
+            ttk.Label(d.body, text="Doppelklick zeigt die Drucke des Projekts im Verlauf.", style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        d.row = 2
+        d.ok = d.destroy
+        d.buttons("Schließen")
+        d.show()
 
     def show_spool_history(self, s):
         self.refresh()
@@ -3619,7 +4138,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         kp = ttk.Frame(f)
         kp.pack(fill="x", pady=(0, 12))
         self.kpis = {}
-        for i, k in enumerate(["Verbraucht", "Kosten", "Drucke", "Ø pro Druck"]):
+        for i, k in enumerate(["Verbraucht", "Kosten", "Drucke", "Ø pro Druck", "Druckstunden"]):
             c = ttk.Frame(kp, style="Card.TFrame", padding=(16, 12))
             c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             kp.columnconfigure(i, weight=1)
@@ -3713,12 +4232,13 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                 cv.create_text(W / 2, H / 2, text="–", fill=p["muted"], font=("Segoe UI", 11))
 
         tg = sum(h["grams"] for h in self.store.history)
-        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in self.store.history)
+        tc = sum(hist_cost(h) for h in self.store.history)
         n = len(self.store.history)
         self.kpis["Verbraucht"].config(text=f"{tg / 1000:.2f} kg".replace(".", ","))
         self.kpis["Kosten"].config(text=fmt_eur(tc))
         self.kpis["Drucke"].config(text=str(n))
         self.kpis["Ø pro Druck"].config(text=f"{fmt_g(tg / n)} · {fmt_eur(tc / n)}" if n else "–")
+        self.kpis["Druckstunden"].config(text=f"{print_hours(self.store):,.0f} h".replace(",", "."))
 
         # Farben
         cv = self.cv_col
@@ -3767,6 +4287,253 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                 cv.create_text(cx + 24, cy + 16, text=desc + ("" if ok or not prog else f"  ({prog})"), anchor="nw",
                                fill=p["muted"], font=("Segoe UI", 8))
 
+    # ---------- Tab: Drucker & Auswertung
+    def build_insights(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="Auswertung")
+        self.tab_ins = f
+        f.columnconfigure(0, weight=2)
+        f.columnconfigure(1, weight=3)
+        f.rowconfigure(1, weight=1)
+        hl = ttk.Frame(f)
+        hl.grid(row=0, column=0, sticky="ew", pady=(0, 8), padx=(0, 24))
+        ttk.Label(hl, text="Wartungsplan", style="H2.TLabel").pack(side="left")
+        ttk.Button(hl, text="Löschen", command=self.maint_del).pack(side="right")
+        ttk.Button(hl, text="+ Aufgabe", command=self.maint_add).pack(side="right", padx=6)
+        ttk.Button(hl, text="✓ Erledigt", style="Accent.TButton", command=self.maint_done).pack(side="right")
+        mf = ttk.Frame(f)
+        mf.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
+        self.lbl_hours = ttk.Label(mf, text="", style="Muted.TLabel")
+        self.lbl_hours.pack(anchor="w", pady=(0, 6))
+        self.mtv = self.make_tree(mf, ("name", "every", "due", "last"), ("Aufgabe", "Alle", "Fällig in", "Zuletzt"),
+                                  (230, 65, 95, 90), right=("every", "due"))
+        self.mtv.tag_configure("due", foreground="#dc2626")
+        self.mtv.tag_configure("soon", foreground="#d97706")
+        self.mtv.bind("<Double-1>", lambda e: self.maint_add(edit=True))
+        hr = ttk.Frame(f)
+        hr.grid(row=0, column=1, sticky="ew", pady=(0, 8))
+        ttk.Label(hr, text="Auswertung", style="H2.TLabel").pack(side="left")
+        self.ins = tk.Text(f, font=("Segoe UI", 10), bd=0, padx=14, pady=10, wrap="word", cursor="arrow")
+        self.ins.grid(row=1, column=1, sticky="nsew")
+
+    def maint_rows(self):
+        hrs = print_hours(self.store)
+        out = []
+        for m in self.store.settings.get("maintenance", []):
+            left = (m.get("last_h", 0) or 0) + (m.get("every_h", 0) or 0) - hrs
+            out.append((m, left))
+        return hrs, out
+
+    def maint_sel(self):
+        sel = self.mtv.selection()
+        m = next((x for x in self.store.settings.get("maintenance", []) if x.get("uid") == (sel[0] if sel else "")), None)
+        if not m:
+            messagebox.showinfo(APP_NAME, "Bitte zuerst eine Wartungsaufgabe auswählen.")
+        return m
+
+    def maint_done(self):
+        m = self.maint_sel()
+        if m:
+            m["last_h"], m["last_date"] = round(print_hours(self.store), 2), today()
+            self.store.save()
+            self.refresh_insights()
+            self.duck.say(f"„{m['name']}“ erledigt – dein Drucker sagt danke! 🔧🦆", 5)
+
+    def maint_del(self):
+        m = self.maint_sel()
+        if m and messagebox.askyesno(APP_NAME, f"Wartungsaufgabe „{m['name']}“ löschen?"):
+            self.store.settings["maintenance"].remove(m)
+            self.store.save()
+            self.refresh_insights()
+
+    def maint_add(self, edit=False):
+        m = self.maint_sel() if edit else None
+        if edit and not m:
+            return
+        d = Dialog(self, "Wartungsaufgabe")
+        e_name = d.field("Aufgabe", (m or {}).get("name", ""), width=30)
+        e_every = d.field("Alle … Druckstunden", f"{(m or {}).get('every_h', 100):g}", width=10)
+
+        def ok():
+            name, every = e_name.var.get().strip(), num(e_every.var.get())
+            if not name or not every or every <= 0:
+                messagebox.showwarning(APP_NAME, "Bitte Namen und Stunden eintragen.", parent=d)
+                return
+            if m:
+                m.update(name=name, every_h=every)
+            else:
+                self.store.settings.setdefault("maintenance", []).append(
+                    {"uid": new_uid(), "name": name, "every_h": every, "last_h": round(print_hours(self.store), 2), "last_date": today()})
+            d.destroy()
+            self.store.save()
+            self.refresh_insights()
+        d.ok = ok
+        d.buttons("Speichern")
+        e_name.focus_set()
+        d.show()
+
+    def insights(self):
+        """Auswertung als Liste von (Überschrift, [Zeilen]) – Zeilen sind Text oder (Text, Tag)."""
+        st = self.store
+        H = st.history
+        out = []
+        now = datetime.now()
+        # Reichweite: Verbrauch der letzten 60 Tage je Spule
+        cutoff = now_ms() - 60 * 864e5
+        use = {}
+        for h in H:
+            if h.get("t", 0) >= cutoff:
+                use[h.get("spool_uid")] = use.get(h.get("spool_uid"), 0) + h.get("grams", 0)
+        rows = []
+        for s in st.spools:
+            per_day = use.get(s.get("uid"), 0) / 60
+            if per_day > 0 and s.get("remaining_g", 0) > 0 and not s.get("ordered"):
+                days = s["remaining_g"] / per_day
+                if days <= 60:
+                    rows.append((days, s))
+        rows.sort(key=lambda x: x[0])
+        out.append(("⏳ Bald leer (nach deinem Verbrauch)", [
+            (f"{spool_label(s)} – noch {fmt_g(s['remaining_g'])}, reicht etwa {max(1, round(d))} Tage", "bad" if d < 14 else "")
+            for d, s in rows[:8]] or ["In den nächsten zwei Monaten wird voraussichtlich nichts leer."]))
+        # Vergleich zum Vormonat
+        def month_key(dt):
+            return f"{dt.year:04d}-{dt.month:02d}"
+        this = month_key(now)
+        prev_dt = date(now.year - (now.month == 1), 12 if now.month == 1 else now.month - 1, 1)
+        prev = month_key(prev_dt)
+        agg = {this: [0, 0, 0], prev: [0, 0, 0]}
+        for h in H:
+            k = h.get("date", "")[:7]
+            if k in agg:
+                agg[k][0] += h.get("grams", 0)
+                agg[k][1] += hist_cost(h)
+                agg[k][2] += 1
+        def diff(a, b):
+            if not b:
+                return ""
+            p = (a - b) / b * 100
+            return f"  ({'+' if p >= 0 else '−'}{abs(p):.0f} %)"
+        names = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+        a, b = agg[this], agg[prev]
+        out.append((f"📅 {names[now.month - 1]} im Vergleich zum {names[prev_dt.month - 1]}", [
+            f"Filament: {fmt_g(a[0])}{diff(a[0], b[0])}   ·   Vormonat {fmt_g(b[0])}",
+            f"Kosten: {fmt_eur(a[1])}{diff(a[1], b[1])}   ·   Vormonat {fmt_eur(b[1])}",
+            f"Drucke: {a[2]}   ·   Vormonat {b[2]}",
+            ("(Der laufende Monat ist noch nicht vorbei.)", "m")]))
+        # Wann gedruckt wird
+        wd = [0] * 7
+        hours = [0] * 24
+        for h in H:
+            try:
+                dt = datetime.strptime(h.get("date", ""), "%Y-%m-%d %H:%M")
+            except ValueError:
+                continue
+            wd[dt.weekday()] += 1
+            hours[dt.hour] += 1
+        lines = []
+        if sum(wd):
+            days = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+            mx = max(wd)
+            for i, n in enumerate(wd):
+                lines.append((f"{days[i]}  " + "█" * round(12 * n / mx) + f"  {n}", "mono"))
+            slots = [("nachts (0–6 Uhr)", range(0, 6)), ("morgens (6–12)", range(6, 12)), ("nachmittags (12–18)", range(12, 18)),
+                     ("abends (18–24)", range(18, 24))]
+            best = max(slots, key=lambda x: sum(hours[i] for i in x[1]))
+            lines.append(f"Am meisten startest du Drucke {best[0]}.")
+        out.append(("🕒 Wann du druckst", lines or ["Noch keine Drucke gebucht."]))
+        # Lagerwert & Ladenhüter
+        stock = [s for s in st.spools if s.get("remaining_g", 0) > 0 and not s.get("ordered")]
+        value = sum(s["remaining_g"] * price_per_g(s) for s in stock)
+        last_use = {}
+        for h in H:
+            last_use[h.get("spool_uid")] = max(last_use.get(h.get("spool_uid"), ""), h.get("date", "")[:10])
+        old = []
+        for s in stock:
+            ref = last_use.get(s.get("uid")) or s.get("added") or ""
+            try:
+                age = (date.today() - date.fromisoformat(ref)).days
+            except ValueError:
+                continue
+            if age >= 90:
+                old.append((age, s, bool(last_use.get(s.get("uid")))))
+        old.sort(key=lambda x: -x[0])
+        val_old = sum(s["remaining_g"] * price_per_g(s) for _, s, _ in old)
+        lines = [f"Lagerwert: {fmt_eur(value)} in {len(stock)} Spulen ({fmt_g(sum(s['remaining_g'] for s in stock))})"]
+        if old:
+            lines.append(f"Ladenhüter (über 3 Monate nicht benutzt): {len(old)} Spule{'' if len(old) == 1 else 'n'}, {fmt_eur(val_old)}")
+            lines += [(f"   • {spool_label(s)} – {'seit' if used else 'gekauft vor'} {age} Tagen{' nicht benutzt' if used else ', noch nie benutzt'}", "m")
+                      for age, s, used in old[:6]]
+        else:
+            lines.append("Keine Ladenhüter – alles wird fleißig verdruckt. 🦆")
+        out.append(("💰 Lagerwert & Ladenhüter", lines))
+        # Slicer gegen Waage
+        lines = []
+        for k, x in sorted(st.settings.get("learn", {}).items()):
+            b, m = (k.split("|") + [""])[:2]
+            f = x.get("f", 1)
+            lines.append(f"{b.title()} {m.upper()}: echt {abs(f - 1) * 100:.0f} % {'mehr' if f >= 1 else 'weniger'} als der Slicer"
+                         f"  ({x.get('n', 0)}× gewogen)")
+        sl = [h for h in H if h.get("slicer_g")]
+        if sl:
+            lines.append((f"{len(sl)} Drucke aus Slicer-Dateien: Slicer {fmt_g(sum(h['slicer_g'] for h in sl))}, "
+                          f"gebucht {fmt_g(sum(h['grams'] - h.get('flush_g', 0) for h in sl))}", "m"))
+        out.append(("⚖️ Slicer gegen Waage", lines or [
+            "Noch nichts gelernt. Spule nach ein paar Drucken aus Slicer-Dateien nachwiegen –",
+            "dann merkt sich das Programm, wie genau der Slicer bei dieser Marke und diesem Material ist."]))
+        # Fehldrucke & Spülabfall
+        fails = [h for h in H if h.get("failed")]
+        lines = []
+        if H:
+            fg = sum(h.get("grams", 0) for h in fails)
+            lines.append(f"{len(fails)} von {len(H)} Drucken abgebrochen ({len(fails) / len(H) * 100:.0f} %) · {fmt_g(fg)} · "
+                         f"{fmt_eur(sum(hist_cost(h) for h in fails))}")
+            reasons = {}
+            for h in fails:
+                reasons[h.get("fail_reason") or "ohne Grund"] = reasons.get(h.get("fail_reason") or "ohne Grund", 0) + 1
+            for r_, n in sorted(reasons.items(), key=lambda x: -x[1]):
+                lines.append((f"   • {r_}: {n}×", "m"))
+            fl = sum(h.get("flush_g", 0) for h in H)
+            if fl:
+                lines.append(f"Spülabfall bei Farbwechseln: {fmt_g(fl)} (≈ {fmt_eur(sum(h.get('flush_g', 0) * price_per_g(st.by_uid(h.get('spool_uid')) or {}) for h in H))})")
+        out.append(("✗ Fehldrucke & Abfall", lines or ["Noch keine Drucke gebucht."]))
+        return out
+
+    def refresh_insights(self):
+        if not hasattr(self, "mtv"):
+            return
+        hrs, rows = self.maint_rows()
+        self.lbl_hours.config(text=f"Druckstunden gesamt: {hrs:,.0f} h".replace(",", ".") +
+                              "   ·   Doppelklick = bearbeiten")
+        sel = self.mtv.selection()
+        self.mtv.delete(*self.mtv.get_children())
+        for m, left in sorted(rows, key=lambda x: x[1]):
+            tag = ("due",) if left <= 0 else ("soon",) if left < 0.15 * (m.get("every_h") or 1) else ()
+            self.mtv.insert("", "end", iid=m["uid"], tags=tag, values=(
+                m["name"], f"{m.get('every_h', 0):g} h", "jetzt fällig!" if left <= 0 else f"{left:.0f} h",
+                m.get("last_date") or "–"))
+        for i in sel:
+            if self.mtv.exists(i):
+                self.mtv.selection_set(i)
+        p = self.pal
+        t = self.ins
+        t.configure(state="normal", bg=p["card"], fg=p["ink"])
+        t.delete("1.0", "end")
+        for title, lines in self.insights():
+            t.insert("end", title + "\n", "h")
+            for ln in lines:
+                txt, tag = (ln if isinstance(ln, tuple) else (ln, ""))
+                t.insert("end", txt + "\n", tag)
+            t.insert("end", "\n")
+        t.tag_configure("h", font=("Segoe UI", 11, "bold"), spacing1=4, spacing3=4)
+        t.tag_configure("m", foreground=p["muted"])
+        t.tag_configure("bad", foreground="#dc2626")
+        t.tag_configure("mono", font=("Consolas", 10))
+        t.configure(state="disabled")
+
+    def maint_due(self):
+        hrs, rows = self.maint_rows()
+        return [m for m, left in rows if left <= 0]
+
     # ---------- Tab: Kostenrechner
     def build_calc(self):
         f = ttk.Frame(self.nb, padding=12)
@@ -3796,9 +4563,10 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         self.c_dur.grid(row=4, column=1, sticky="w")
         row(5, "Drucker-Leistung (W)", "w", f"{st['printer_watts']:g}")
         row(6, "Strompreis (€/kWh)", "kwh", f"{st['power_price_kwh']:g}".replace(".", ","))
-        row(7, "Aufschlag Fehldrucke (%)", "fail", f"{st['failure_markup_pct']:g}")
-        row(8, "Stückzahl", "qty", "1")
-        ttk.Button(form, text="Werte aus Slicer-Datei …", command=self.calc_from_file).grid(row=9, column=1, sticky="w", pady=(10, 0))
+        row(7, "Maschinenzeit (€/h)", "mh", f"{machine_rate(st):.3g}".replace(".", ","))
+        row(8, "Aufschlag Fehldrucke (%)", "fail", f"{st['failure_markup_pct']:g}")
+        row(9, "Stückzahl", "qty", "1")
+        ttk.Button(form, text="Werte aus Slicer-Datei …", command=self.calc_from_file).grid(row=10, column=1, sticky="w", pady=(10, 0))
 
         card = ttk.Frame(f, style="Card.TFrame", padding=24)
         card.grid(row=0, column=1, sticky="nsew")
@@ -3808,7 +4576,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         grid = ttk.Frame(card, style="Card.TFrame")
         grid.pack(anchor="w")
         self.c_rows = {}
-        for i, k in enumerate(["Material", "Strom", "Aufschlag", "Pro Stück", "Filament gesamt", "Verkaufspreis-Vorschlag"]):
+        for i, k in enumerate(["Material", "Strom", "Maschine", "Aufschlag", "Pro Stück", "Filament gesamt", "Verkaufspreis-Vorschlag"]):
             ttk.Label(grid, text=k, style="CardText.TLabel").grid(row=i, column=0, sticky="w", padx=(0, 24), pady=2)
             lbl = ttk.Label(grid, text="", style="CardText.TLabel")
             lbl.grid(row=i, column=1, sticky="e", pady=2)
@@ -3840,7 +4608,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
 
     def sale_text(self, each, hours, qty):
         st = self.store.settings
-        p = (each + hours * st.get("sale_hourly", 0)) * (1 + st.get("sale_profit_pct", 0) / 100)
+        p = each * (1 + st.get("sale_profit_pct", 0) / 100)          # Maschinenzeit steckt schon in „each“
         p = round(p * 2 + 0.4999) / 2 if p > 0 else 0
         return f"{fmt_eur(p)} pro Stück" + (f"  ({fmt_eur(p * qty)} gesamt)" if qty > 1 else "")
 
@@ -3855,10 +4623,12 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         mat = v["g"] * v["eur_kg"] / 1000
         power = v["h"] * v["w"] / 1000 * v["kwh"]
         extra = (mat + power) * v["fail"] / 100
-        each = mat + power + extra
+        machine = v["h"] * v.get("mh", 0)
+        each = mat + power + machine + extra
         self.c_total.config(text=fmt_eur(each * qty))
         kwh = f"{v['h'] * v['w'] / 1000:.2f}".replace(".", ",")
         for k, t in [("Material", fmt_eur(mat)), ("Strom", f"{fmt_eur(power)}  ({kwh} kWh)"),
+                     ("Maschine", f"{fmt_eur(machine)}  ({fmt_h(v['h'])} × {fmt_eur(v.get('mh', 0))})" if v["h"] else fmt_eur(0)),
                      ("Aufschlag", fmt_eur(extra)), ("Pro Stück", fmt_eur(each)), ("Filament gesamt", fmt_g(v["g"] * qty)),
                      ("Verkaufspreis-Vorschlag", self.sale_text(each, v["h"], qty))]:
             self.c_rows[k].config(text=t)
@@ -3928,6 +4698,12 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
+        ttk.Label(f, text="Offen-Dauer je Material (Tage)").grid(row=r[0], column=0, sticky="w", pady=4)
+        self.s_drymat = tk.StringVar(value=", ".join(f"{k}={v:g}" for k, v in (s.get("dry_days_mat") or {}).items()))
+        ttk.Entry(f, textvariable=self.s_drymat, width=44).grid(row=r[0], column=1, sticky="w")
+        r[0] += 1
+        note("Gilt vor den beiden Werten oben, z. B. „TPU=14, Nylon=7, PA=7, PC=7, PETG=30“. Material passt, wenn es so anfängt\n"
+             "(PETG gilt also auch für PETG HF). Leer lassen = nur die beiden Werte oben.")
 
         head("Die Ente 🦆")
         check("Ente anzeigen (unten im Fenster)", "duck_enabled")
@@ -3991,11 +4767,23 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         entry("Strompreis (€/kWh)", "power_price_kwh")
         entry("Drucker-Leistung (W)", "printer_watts")
         entry("Aufschlag Fehldrucke (%)", "failure_markup_pct")
+        entry("Drucker-Kaufpreis (€, mit ACE Pro)", "printer_price")
+        entry("Nutzungsdauer (Druckstunden)", "printer_life_h")
+        entry("Maschinenzeit ohne Kaufpreis (€/h)", "sale_hourly")
+        self.lbl_mrate = ttk.Label(f, text=f"→ Maschinenzeit: {fmt_eur(machine_rate(s))} pro Druckstunde", style="Muted.TLabel")
+        self.lbl_mrate.grid(row=r[0], column=0, columnspan=2, sticky="w")
+        r[0] += 1
+        note("Jeder Druck kostet: Material + Strom + Maschinenzeit (Kaufpreis ÷ Nutzungsdauer, für Verschleiß und Abnutzung).\n"
+             "Ohne Kaufpreis gilt der feste Wert pro Stunde. Auf 0 setzen, wenn du Maschinenzeit nicht mitrechnen willst.")
+        entry("Spülabfall pro Farbwechsel (g)", "flush_g")
+        note("Bei Mehrfarb-Drucken mit der ACE Pro: Anzahl Farbwechsel aus der Slicer-Datei × diesen Wert = Spülabfall,\n"
+             "der zusätzlich abgebucht wird. 0 lassen, wenn dein Slicer den Abfall schon im Verbrauch mitzählt.")
+        entry("Druckstunden vor dem Programm", "printer_hours_offset")
+        note("Für den Wartungsplan und die Druckstunden gesamt – steht oft im Drucker-Menü unter „Info“.")
 
         head("Verkaufen & Rechnungen")
         entry("Gewinnaufschlag (%)", "sale_profit_pct")
-        entry("Pro Druckstunde (€, Maschine & Verschleiß)", "sale_hourly")
-        note("Daraus schlägt der Verkaufsrechner einen Preis vor (Filament + Strom + Fehldruck-Aufschlag + Stunden,\n"
+        note("Daraus schlägt der Verkaufsrechner einen Preis vor (Filament + Strom + Fehldruck-Aufschlag + Maschinenzeit,\n"
              "dann der Gewinnaufschlag, aufgerundet auf 50 Cent).")
         entry("Absender – Name", "inv_name", 44)
         entry("Absender – Adresse (mit Komma trennen)", "inv_address", 44)
@@ -4323,6 +5111,18 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                 if n is not None:
                     s[k] = n
         s["custom_brands"] = [b.strip() for b in self.s_brands.get("1.0", "end").splitlines() if b.strip()]
+        if hasattr(self, "s_drymat"):
+            tab = {}
+            for part in re.split(r"[,;\n]+", self.s_drymat.get()):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    if k.strip() and num(v) is not None and num(v) > 0:
+                        tab[k.strip().upper()] = num(v)
+            s["dry_days_mat"] = tab
+        if hasattr(self, "lbl_mrate"):
+            self.lbl_mrate.config(text=f"→ Maschinenzeit: {fmt_eur(machine_rate(s))} pro Druckstunde")
+        if hasattr(self, "c_vars") and "mh" in self.c_vars:
+            self.c_vars["mh"].set(f"{machine_rate(s):.3g}".replace(".", ","))
         if hasattr(self, "s_outfit") and self.s_outfit.get():
             s["duck_outfit"] = self.s_outfit.get().split(" (")[0]
         if hasattr(self, "s_voice_speed") and self.s_voice_speed.get():
@@ -4370,14 +5170,14 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                                50 + PRINTER_SLOTS.index(s["fach"]) if is_printer_slot(s.get("fach", "")) else 99),
             "temp": lambda s: s.get("temp_nozzle") or 0,
             "fuellung": lambda s: s["remaining_g"] / (s["net_g"] or 1), "trocken": lambda s: -1 if s.get("sealed") else dry_status(s, st.settings)[0],
-            "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(),
+            "preis": price_per_g, "notiz": lambda s: s.get("note", "").lower(), "bew": lambda s: s.get("rating") or 0,
         }[self.sort_key]
         rows = sorted(st.spools, key=keyf, reverse=self.sort_rev)
 
         sel = self.tv.selection()
         self.tv.delete(*self.tv.get_children())
         for s in rows:
-            hay = f"{spool_label(s)} {s.get('note', '')} {s.get('location', '')} {s.get('fach', '')}".lower()
+            hay = f"{spool_label(s)} {s.get('note', '')} {s.get('location', '')} {s.get('fach', '')} {s.get('ean', '')}".lower()
             if q and q not in hay:
                 continue
             days, overdue = dry_status(s, st.settings)
@@ -4392,11 +5192,11 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
                 dry_txt = "eingeschweißt"
             else:
                 dry_txt = ("⚠ " if overdue else "") + (f"{days} Tg." + ("" if s.get("dried") else " (offen)"))
-            self.tv.insert("", "end", iid=str(s["id"]), tags=tags, image=self.swatch(s.get("color", "#888888")), values=(
+            self.tv.insert("", "end", iid=str(s["id"]), tags=tags, image=self.swatch(s.get("color", "#888888"), s.get("color2", "")), values=(
                 s["id"], s.get("color_name") or s.get("color", ""), s.get("material", ""), s.get("brand", ""),
                 s.get("fach", ""), s.get("location", ""), fmt_g(s["remaining_g"]), bar(s["remaining_g"] / (s["net_g"] or 1)),
                 dry_txt, (f"{s['temp_nozzle']:g}/{s.get('temp_bed') or 0:g}" if s.get("temp_nozzle") else ""),
-                f"{price_per_g(s) * 1000:.2f}".replace(".", ","), s.get("note", "")))
+                f"{price_per_g(s) * 1000:.2f}".replace(".", ","), stars(s.get("rating")), s.get("note", "")))
         self.after_idle(self.place_watermark)
         keep = [i for i in sel if self.tv.exists(i)]
         if keep:
@@ -4428,20 +5228,30 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             self.h_filter.set("Alle Spulen")
         flt = self.h_filter.get()
         fs = next((x for x in st.spools if spool_label(x) == flt), None)
-        hist = [h for h in st.history if not fs or h.get("spool_uid") == fs.get("uid")]
+        projects = ["Alle Projekte"] + sorted({h.get("project", "") for h in st.history if h.get("project")}, key=str.lower)
+        self.h_proj["values"] = projects
+        if self.h_proj.get() not in projects:
+            self.h_proj.set("Alle Projekte")
+        pf = "" if self.h_proj.get() == "Alle Projekte" else self.h_proj.get()
+        hist = [h for h in st.history if (not fs or h.get("spool_uid") == fs.get("uid")) and (not pf or h.get("project") == pf)]
         self.htv.delete(*self.htv.get_children())
         for h in hist:
-            cost = h.get("cost_material", 0) + h.get("cost_power", 0)
-            name = ("✗ Fehldruck: " if h.get("failed") else "") + h.get("name", "")
+            cost = hist_cost(h)
+            name = ("📷 " if h.get("photos") else "") + ("✗ Fehldruck: " if h.get("failed") else "") + h.get("name", "")
+            extra = [x for x in (h.get("fail_reason", ""), f"{fmt_g(h['flush_g'])} Spülabfall" if h.get("flush_g") else "") if x]
+            if extra:
+                name += "  (" + ", ".join(extra) + ")"
             self.htv.insert("", "end", iid=h["uid"], tags=("failed",) if h.get("failed") else (), values=(
-                h.get("date", ""), name, h.get("spool", ""), fmt_g(h["grams"]),
-                fmt_h(h["hours"]) if h.get("hours") else "", fmt_eur(cost)))
+                h.get("date", ""), name, h.get("project", ""), h.get("spool", ""), fmt_g(h["grams"]),
+                fmt_h(h["hours"]) if h.get("hours") else "", fmt_eur(h.get("cost_material", 0)),
+                fmt_eur(h.get("cost_power", 0)), fmt_eur(h.get("cost_machine", 0)) if "cost_machine" in h else "–", fmt_eur(cost)))
         tg = sum(h["grams"] for h in hist)
-        tc = sum(h.get("cost_material", 0) + h.get("cost_power", 0) for h in hist)
+        tc = sum(hist_cost(h) for h in hist)
         nf = sum(1 for h in hist if h.get("failed"))
         self.lbl_hist.config(text=f"{len(hist)} Drucke · {fmt_g(tg)} verbraucht · {fmt_eur(tc)}" + (f" · {nf} Fehldrucke" if nf else ""))
         if hasattr(self, "qtv"):
             self.refresh_plan()
+        self.refresh_insights()
         if hasattr(self, "otv"):
             self.refresh_orders()
         if hasattr(self, "mtv") and self.models:

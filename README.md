@@ -20,6 +20,10 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 
 ## Funktionen
 
+- **Kosten je Druck** aus Material, Strom und **Maschinenzeit** (Kaufpreis ÷ Nutzungsdauer), **Spülabfall** bei Farbwechseln (ACE Pro), **Projekte** (mehrere Drucke bündeln, mit Gesamtkosten), **Fotos** im Verlauf, Fehldrucke mit **Grund**
+- **Lernt aus dem Nachwiegen**, wie genau der Slicer je Marke + Material ist, und rechnet danach genauer
+- **Offen-Dauer je Material** (z. B. TPU 14 Tage, Nylon/PC 7), **Barcode (EAN)** merken, **Daten aus Produkt-Link** übernehmen, **Bewertung** mit Sternen, **zweifarbige Spulen**, **Fehlende Etiketten** drucken
+- **Auswertung**: Wartungsplan nach Druckstunden, was bald leer wird, Lagerwert & Ladenhüter, Vergleich zum Vormonat, wann du druckst, Slicer gegen Waage, Fehldruck-Gründe
 - **Die druck.ente** 🦆 unten im Fenster: watschelt beim Start rein und winkt, gibt Tipps, sagt was gerade druckt und tanzt auf dem Fortschrittsbalken mit, quakt beim Antippen, schläft bei Pause ein, winkt zum Abschied, trägt Schal/Sonnenbrille je nach Jahreszeit oder freigeschaltete Outfits (Weihnachtsmütze, Fliege, Krone …), schlägt MakerWorld-Modelle passend zu deinen Downloads vor und kann sprechen (Windows-Sprachausgabe)
 - **Modelle**: Bibliothek deiner STL/3MF/OBJ-Dateien (Ordner frei wählbar) mit Vorschaubild bzw. 3D-Vorschau, **„Schon gedruckt“** mit Datum und Spule (auch automatisch erkannt), **Schlagwörter** mit Filter, **doppelte Dateien finden**
 - **Aufträge** (Drucke für andere): Kunde, Farbwunsch-Check („reicht das Filament?“), Stand Offen → Druckt → Fertig → Abgeholt, Bezahlt-Haken, **Rechnung per Klick** (HTML → drucken/PDF), **Kundenliste**
@@ -32,7 +36,7 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 - **Drucktemperaturen** pro Spule, **Fehldrucke** erfassen (nur gedruckter Anteil wird abgezogen), **Verlauf pro Spule**
 - **Erfolge** und **meistverdruckte Farben** in der Statistik, **QR-Etiketten** und **Musterplättchen** (Farbprobe als STL) für die Spulen, **Filament-Adventskalender** im Dezember, **CSV-Import** (z. B. Bestellungen)
 
-- **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Verlauf, Statistik)
+- **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Barcode-Scan, Verlauf, Statistik & Auswertung) und **Widget** für den Startbildschirm (Android-App)
 
 - **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
 - **Merkt sich, was du oft benutzt** – neue Spulen werden mit deiner häufigsten Marke, Material, Preis, Leerspulengewicht und Lagerort vorbelegt; beim Markenwechsel passt sich der Preis an; Farbnamen bekommen automatisch ihre Farbe; Oft benutztes steht oben in den Listen

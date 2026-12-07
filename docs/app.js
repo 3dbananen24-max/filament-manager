@@ -66,6 +66,7 @@ function mergeDocs(a, b) {
     min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
     kallax_layout: newer.kallax_layout || (newer === a ? b : a).kallax_layout || "quer",
     inv: clone((newer.inv && Object.keys(newer.inv).length ? newer.inv : null) || (newer === a ? b : a).inv || {}),
+    cfg: clone((newer.cfg && Object.keys(newer.cfg).length ? newer.cfg : null) || (newer === a ? b : a).cfg || {}),
     extra_mtime: Math.max(a.extra_mtime || 0, b.extra_mtime || 0), next_id: Math.max(a.next_id || 1, b.next_id || 1, top + 1) };
 }
 
@@ -76,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.20";
+const APP_VERSION = "4.21";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -87,7 +88,7 @@ const settings = Object.assign({ watts: 120, kwh: 0.35, low: 150, cap: 6 }, LS.g
 let auth = LS.get("auth", null);       // {url,key,email,access,refresh,exp,uid}
 let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 
-const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer", doc.inv || {}]);
+const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer", doc.inv || {}, doc.cfg || {}]);
 function takeSnap() {
   snap = {};
   for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) snap[r.uid] = recHash(r);
@@ -120,10 +121,18 @@ function dry(s) {
   if (s.sealed) return [0, false];
   const ref = s.dried || s.opened || s.added || today();
   const days = Math.max(0, Math.floor((new Date(today()) - new Date(ref)) / 864e5)) || 0;
-  const lim = sensitive(s.material) ? 30 : 90;
+  const tab = cfg().dry_days || {}, m = (s.material || "").toUpperCase();
+  const k = Object.keys(tab).sort((a, b) => b.length - a.length).find((x) => m.startsWith(x.toUpperCase()));
+  const lim = k ? +tab[k] : sensitive(s.material) ? 30 : 90;
   return [days, days > lim && s.remaining_g > 0];
 }
 const byId = (id) => doc.spools.find((s) => s.id === id);
+const histCost = (x) => (x.cost_material || 0) + (x.cost_power || 0) + (x.cost_machine || 0);
+const machineRate = () => +inv().hourly || 0;
+const cfg = () => doc.cfg || {};
+const FAIL_REASONS = ["Haftung / gelöst", "Spaghetti", "Düse verstopft", "Layer verschoben", "Filament leer / gerissen", "Warping", "Stromausfall / Abbruch", "Falsche Einstellung", "Sonstiges"];
+const dotBg = (s) => s.color2 ? `linear-gradient(135deg, ${esc(s.color || "#888")} 50%, ${esc(s.color2)} 50%)` : esc(s.color || "#888");
+const stars = (n) => (n ? "★".repeat(n) + "☆".repeat(5 - n) : "");
 function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.remove("on"), 2600); }
 
 // Gedächtnis (gleich wie PC): was oft benutzt wird
@@ -228,7 +237,7 @@ function achievements() {
   const cols = new Set(h.map((x) => ((doc.spools.find((s) => s.uid === x.spool_uid) || {}).color_name || "").toLowerCase()).filter(Boolean));
   const longest = Math.max(0, ...h.map((x) => x.hours || 0));
   const alive = sp.filter((s) => s.remaining_g > 0);
-  const cost = h.reduce((a, x) => a + (x.cost_material || 0) + (x.cost_power || 0), 0);
+  const cost = h.reduce((a, x) => a + histCost(x), 0);
   return [
     ["Erster Druck", "Einen Druck gebucht", n >= 1, `${n}/1`], ["Fleißige Ente", "10 Drucke", n >= 10, `${n}/10`],
     ["Druck-Maschine", "100 Drucke", n >= 100, `${n}/100`], ["Erstes Kilo", "1 kg verdruckt", g >= 1000, fmtG(g)],
@@ -330,6 +339,23 @@ function render() {
   $("#hTotal").textContent = fmtG(total);
   $("#hSub").textContent = `${sp.length} Spulen` + (sealed ? ` · ${sealed} eingeschweißt` : "") + (low ? ` · ${low} fast leer` : "");
   renderList(); renderRegal(); renderPlan(); renderOrders(); renderHist(); renderStats(); renderMore();
+  pushWidget();
+}
+
+// Startbildschirm-Widget der Android-App mit den wichtigsten Zahlen füttern
+function pushWidget() {
+  try {
+    if (!window.FMAndroid || !FMAndroid.setWidget) return;
+    const sp = doc.spools.filter((s) => !s.ordered), low = sp.filter((s) => s.remaining_g > 0 && s.remaining_g < settings.low);
+    const dryN = sp.filter((s) => dry(s)[1]).length, last = doc.history[0];
+    const lines = [];
+    if (low.length) lines.push("Fast leer: " + low.slice(0, 3).map((s) => `${s.color_name || "#" + s.id} ${s.material || ""} (${fmtG(s.remaining_g)})`).join(", ") + (low.length > 3 ? " …" : ""));
+    if (dryN) lines.push(`${dryN}× trocknen fällig`);
+    if (last) lines.push(`Zuletzt: ${last.name || "Druck"} · ${fmtG(last.grams)} · ${(last.date || "").slice(5)}`);
+    const q = (doc.queue || []).length;
+    if (q) lines.push(`${q} Druck(e) geplant`);
+    FMAndroid.setWidget(`🦆 ${fmtG(sp.reduce((a, s) => a + s.remaining_g, 0))} auf Lager · ${sp.length} Spulen`, lines.join("\n") || "Alles im grünen Bereich");
+  } catch {}
 }
 
 function renderList() {
@@ -355,10 +381,10 @@ function renderList() {
     const cls = ["spool", s.remaining_g <= 0 ? "empty" : s.remaining_g < settings.low ? "low" : "", s.sealed ? "sealed" : ""].join(" ");
     const badges = (s.sealed ? `<span class="badge b-seal">eingeschweißt</span>` : "") + (over ? `<span class="badge b-dry">trocknen · ${days} Tg.</span>` : "");
     return `<button class="${cls}" data-id="${s.id}">
-      <span class="dot" style="background:${esc(s.color || "#888")}"></span>
+      <span class="dot" style="background:${dotBg(s)}"></span>
       <span class="t">${esc(s.color_name || "Spule")} · ${esc(s.material || "")}${badges}</span>
       <span class="g">${fmtG(s.remaining_g)}</span>
-      <span class="m">#${s.id} ${esc(s.brand || "")}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.location ? " · " + esc(s.location) : ""}</span>
+      <span class="m">#${s.id} ${esc(s.brand || "")}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.location ? " · " + esc(s.location) : ""}${s.rating ? ` · <span style="color:var(--orange)">${"★".repeat(s.rating)}</span>` : ""}</span>
       <span class="m" style="text-align:right">${Math.round(pct)} %</span>
       <span class="bar"><i style="width:${pct}%"></i></span></button>`;
   }).join("");
@@ -445,19 +471,21 @@ function minSheet(pre) {
 
 function renderHist() {
   const h = doc.history;
-  const g = h.reduce((a, x) => a + x.grams, 0), c = h.reduce((a, x) => a + (x.cost_material || 0) + (x.cost_power || 0), 0);
+  const g = h.reduce((a, x) => a + x.grams, 0), c = h.reduce((a, x) => a + histCost(x), 0);
   $("#histHead").textContent = `${h.length} Drucke · ${fmtG(g)} · ${fmtEur(c)}`;
   $("#hist").innerHTML = h.length ? h.slice(0, 200).map((x) => `<div class="hist">
-      <div><b>${x.failed ? '<span class="bad">✗ Fehldruck:</span> ' : ""}${esc(x.name || "Druck")}</b><br><small>${esc(x.date || "")} · ${esc(x.spool || "")}${x.hours ? " · " + fmtH(x.hours) : ""}</small></div>
+      <div><b>${x.failed ? '<span class="bad">✗ Fehldruck:</span> ' : ""}${esc(x.name || "Druck")}</b>${x.project ? ` <span class="badge b-seal">${esc(x.project)}</span>` : ""}<br><small>${esc(x.date || "")} · ${esc(x.spool || "")}${x.hours ? " · " + fmtH(x.hours) : ""} · ${fmtEur(histCost(x))}${x.fail_reason ? " · " + esc(x.fail_reason) : ""}${x.flush_g ? ` · ${fmtG(x.flush_g)} Spülabfall` : ""}</small></div>
       <div class="x"><b>${fmtG(x.grams)}</b><br><button class="btn" style="padding:4px 10px;min-height:0;font-size:13px" data-undo="${esc(x.uid)}">Rückgängig</button></div></div>`).join("")
     : `<div class="emptyhint">Noch keine Drucke gebucht.</div>`;
 }
 
 function renderStats() {
   const h = doc.history, n = h.length;
-  const g = h.reduce((a, x) => a + x.grams, 0), c = h.reduce((a, x) => a + (x.cost_material || 0) + (x.cost_power || 0), 0);
+  const g = h.reduce((a, x) => a + x.grams, 0), c = h.reduce((a, x) => a + histCost(x), 0);
   $("#kpis").innerHTML = [["Verbraucht", (g / 1000).toLocaleString("de-DE", { maximumFractionDigits: 2 }) + " kg"], ["Kosten", fmtEur(c)],
-    ["Drucke", n], ["Ø pro Druck", n ? fmtG(g / n) : "–"]].map(([k, v]) => `<div class="kpi"><span>${k}</span><b>${v}</b></div>`).join("");
+    ["Drucke", n], ["Ø pro Druck", n ? fmtG(g / n) : "–"],
+    ["Druckstunden", Math.round(h.reduce((a, x) => a + (x.hours || 0), 0)) + " h"],
+    ["Maschinenzeit", fmtEur(h.reduce((a, x) => a + (x.cost_machine || 0), 0))]].map(([k, v]) => `<div class="kpi"><span>${k}</span><b>${v}</b></div>`).join("");
   const names = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"], months = [];
   const d = new Date(); d.setDate(1);
   for (let i = 11; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push([`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`, names[x.getMonth()]]); }
@@ -478,7 +506,37 @@ function renderStats() {
   const ach = achievements();
   $("#achHead").textContent = `Erfolge ${ach.filter((a) => a[2]).length}/${ach.length}`;
   $("#ach").innerHTML = ach.map(([t, d, ok, p]) => `<div class="${ok ? "" : "off"}"><span class="st">${ok ? "★" : "☆"}</span><b>${esc(t)}</b>${esc(d)}${!ok && p ? ` (${esc(p)})` : ""}</div>`).join("");
+  $("#insights").innerHTML = insightsHtml();
   $("#mats").innerHTML = items.length ? items.map(([m, v]) => `<div style="margin:8px 0"><div style="display:flex"><span>${esc(m)}</span><span style="margin-left:auto;color:var(--muted)">${fmtG(v)}</span></div><div class="bar" style="margin-top:4px"><i style="width:${(100 * v) / mm}%"></i></div></div>`).join("") : `<div class="m">–</div>`;
+}
+
+function insightsHtml() {
+  const h = doc.history, out = [];
+  const cut = nowMs() - 60 * 864e5, use = {};
+  for (const x of h) if ((x.t || 0) >= cut) use[x.spool_uid] = (use[x.spool_uid] || 0) + x.grams;
+  const soon = doc.spools.filter((s) => s.remaining_g > 0 && use[s.uid] > 0 && !s.ordered).map((s) => [s.remaining_g / (use[s.uid] / 60), s])
+    .filter(([d]) => d <= 60).sort((a, b) => a[0] - b[0]).slice(0, 5);
+  out.push(`<b>⏳ Bald leer</b><br>` + (soon.length ? soon.map(([d, s]) => `<span class="${d < 14 ? "bad" : ""}">${esc(label(s))} – reicht etwa ${Math.max(1, Math.round(d))} Tage</span>`).join("<br>") : `<span class="m">In den nächsten zwei Monaten wird nichts leer.</span>`));
+  const d = new Date(), mk = (y, m) => `${y}-${String(m).padStart(2, "0")}`;
+  const cur = mk(d.getFullYear(), d.getMonth() + 1), pd = new Date(d.getFullYear(), d.getMonth() - 1, 1), prev = mk(pd.getFullYear(), pd.getMonth() + 1);
+  const sum = (k) => h.filter((x) => (x.date || "").startsWith(k)).reduce((a, x) => [a[0] + x.grams, a[1] + histCost(x)], [0, 0]);
+  const [a, b] = [sum(cur), sum(prev)], pc = (x, y) => (y ? ` (${x >= y ? "+" : "−"}${Math.abs(Math.round(((x - y) / y) * 100))} %)` : "");
+  out.push(`<b>📅 Dieser Monat vs. Vormonat</b><br>${fmtG(a[0])}${pc(a[0], b[0])} · ${fmtEur(a[1])}${pc(a[1], b[1])}<br><span class="m">Vormonat ${fmtG(b[0])} · ${fmtEur(b[1])}</span>`);
+  const last = {};
+  for (const x of h) last[x.spool_uid] = (last[x.spool_uid] || "") > (x.date || "") ? last[x.spool_uid] : (x.date || "").slice(0, 10);
+  const stock = doc.spools.filter((s) => s.remaining_g > 0 && !s.ordered);
+  const old = stock.filter((s) => { const r = last[s.uid] || s.added; return r && (new Date(today()) - new Date(r)) / 864e5 >= 90; });
+  out.push(`<b>💰 Lagerwert</b><br>${fmtEur(stock.reduce((a2, s) => a2 + s.remaining_g * ppg(s), 0))} in ${stock.length} Spule${stock.length === 1 ? "" : "n"}` +
+    (old.length ? `<br><span class="m">Ladenhüter (3+ Monate unbenutzt): ${old.slice(0, 5).map((s) => esc(label(s))).join(", ")}${old.length > 5 ? " …" : ""}</span>` : ""));
+  const fails = h.filter((x) => x.failed);
+  if (fails.length) {
+    const r = {};
+    for (const x of fails) r[x.fail_reason || "ohne Grund"] = (r[x.fail_reason || "ohne Grund"] || 0) + 1;
+    out.push(`<b>✗ Fehldrucke</b><br>${fails.length} von ${h.length} · ${Object.entries(r).sort((p, q) => q[1] - p[1]).map(([k, v]) => `${esc(k)} ${v}×`).join(" · ")}`);
+  }
+  const L = cfg().learn || {};
+  if (Object.keys(L).length) out.push(`<b>⚖️ Slicer gegen Waage</b><br>` + Object.entries(L).map(([k, x]) => { const [b2, m] = k.split("|"); return `${esc(b2.charAt(0).toUpperCase() + b2.slice(1))} ${esc((m || "").toUpperCase())}: ${Math.round(Math.abs(x.f - 1) * 100)} % ${x.f >= 1 ? "mehr" : "weniger"}`; }).join("<br>"));
+  return out.map((x) => `<div style="margin:6px 0 12px">${x}</div>`).join("");
 }
 
 function renderMore() {
@@ -495,8 +553,8 @@ $("#sheetBg").addEventListener("click", closeSheet);
 
 function spoolSheet(s) {
   const [days, over] = dry(s);
-  openSheet(`<h3><span class="dot" style="display:inline-block;width:22px;height:22px;vertical-align:-4px;background:${esc(s.color)};border-width:2px"></span> ${esc(label(s))}</h3>
-    <div class="m">${fmtG(s.remaining_g)} von ${fmtG(s.net_g)} · ${s.sealed ? "eingeschweißt" : `offen seit ${days} Tg.${over ? " – trocknen fällig" : ""}`}${s.location ? " · " + esc(s.location) : ""}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.temp_nozzle ? ` · ${s.temp_nozzle} °C / ${s.temp_bed || 0} °C` : ""}</div>
+  openSheet(`<h3><span class="dot" style="display:inline-block;width:22px;height:22px;vertical-align:-4px;background:${dotBg(s)};border-width:2px"></span> ${esc(label(s))}</h3>
+    <div class="m">${fmtG(s.remaining_g)} von ${fmtG(s.net_g)} · ${s.sealed ? "eingeschweißt" : `offen seit ${days} Tg.${over ? " – trocknen fällig" : ""}`}${s.location ? " · " + esc(s.location) : ""}${s.fach ? " · Fach " + esc(s.fach) : ""}${s.temp_nozzle ? ` · ${s.temp_nozzle} °C / ${s.temp_bed || 0} °C` : ""}${s.rating ? ` · ${stars(s.rating)}` : ""}${s.note ? `<br>${esc(s.note)}` : ""}</div>
     <div class="acts">
       <button class="btn pri wide" data-a="use">Verbrauch buchen</button>
       <button class="btn" data-a="weigh">Nachwiegen</button>
@@ -538,7 +596,10 @@ function useSheet(pre, opt = {}) {
     <label class="f">Druck / Modell<input id="uN" placeholder="z. B. Nest-Hub-Halter"></label>
     <label class="f">Verbrauch (g)<input id="uG" inputmode="decimal" placeholder="aus dem Slicer"></label>
     <div class="row2"><label class="f">Stunden<input id="uH" inputmode="numeric" placeholder="0"></label><label class="f">Minuten<input id="uM" inputmode="numeric" placeholder="0"></label></div>
-    ${plan ? "" : `<label class="check"><input type="checkbox" id="uF"> Fehldruck / abgebrochen bei <input id="uP" inputmode="numeric" value="50" style="width:64px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--field)"> %</label>`}
+    ${plan ? "" : `<div class="row2"><label class="f">Spülabfall (g)<input id="uFl" inputmode="decimal" placeholder="0"></label><label class="f">Projekt<input id="uPr" list="dlPr" placeholder="optional"></label></div>
+    <datalist id="dlPr">${[...new Set(doc.history.map((x) => x.project).filter(Boolean))].map((v) => `<option value="${esc(v)}">`).join("")}</datalist>
+    <label class="check"><input type="checkbox" id="uF"> Fehldruck / abgebrochen bei <input id="uP" inputmode="numeric" value="50" style="width:64px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--field)"> %</label>
+    <label class="f" id="uRw" hidden>Grund<select id="uR"><option value="">–</option>${FAIL_REASONS.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label>`}
     <div class="info" id="uI"></div>
     <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">${plan ? "In Warteschlange" : "Buchen"}</button></div>`);
   if (info.name) $("#uN").value = info.name;
@@ -547,19 +608,22 @@ function useSheet(pre, opt = {}) {
   const vals = () => {
     let g = num($("#uG").value, 0), h = num($("#uH").value, 0) + num($("#uM").value, 0) / 60;
     const failed = !plan && $("#uF").checked, pct = Math.max(0, Math.min(100, num($("#uP") ? $("#uP").value : 100, 100)));
-    if (failed) { g = (g * pct) / 100; h = (h * pct) / 100; }
-    return { g, h, failed, pct };
+    let flush = plan ? 0 : Math.max(0, num($("#uFl").value, 0));
+    if (failed) { g = (g * pct) / 100; h = (h * pct) / 100; flush = (flush * pct) / 100; }
+    g += flush;
+    return { g, h, failed, pct, flush };
   };
   const upd = () => {
-    const s = byId(+$("#uS").value), { g, h, failed } = vals();
-    const mat = g * ppg(s), pow = (h * settings.watts / 1000) * settings.kwh, rest = s.remaining_g - g;
-    $("#uI").innerHTML = (failed ? `Fehldruck – es werden nur <b>${fmtG(g)}</b> abgezogen.<br>` : "") + `Material ${fmtEur(mat)} + Strom ${fmtEur(pow)} = <b>${fmtEur(mat + pow)}</b><br>Danach Rest: ${fmtG(Math.max(rest, 0))}${rest < 0 ? " ⚠ reicht nicht!" : ""}${s.sealed ? "<br>Spule wird als geöffnet markiert." : ""}`;
+    const s = byId(+$("#uS").value), { g, h, failed, flush } = vals();
+    if ($("#uRw")) $("#uRw").hidden = !failed;
+    const mat = g * ppg(s), pow = (h * settings.watts / 1000) * settings.kwh, mach = h * machineRate(), rest = s.remaining_g - g;
+    $("#uI").innerHTML = (failed ? `Fehldruck – es zählt nur der gedruckte Anteil.<br>` : "") + `Material ${fmtEur(mat)} + Strom ${fmtEur(pow)} + Maschine ${fmtEur(mach)} = <b>${fmtEur(mat + pow + mach)}</b><br>Es werden ${fmtG(g)} abgezogen${flush ? ` (davon ${fmtG(flush)} Spülabfall)` : ""} · danach Rest ${fmtG(Math.max(rest, 0))}${rest < 0 ? " ⚠ reicht nicht!" : ""}${s.sealed ? "<br>Spule wird als geöffnet markiert." : ""}`;
   };
-  ["#uS", "#uG", "#uH", "#uM", "#uF", "#uP"].forEach((k) => $(k) && $(k).addEventListener("input", upd)); upd();
+  ["#uS", "#uG", "#uH", "#uM", "#uF", "#uP", "#uFl"].forEach((k) => $(k) && $(k).addEventListener("input", upd)); upd();
   $("#sheet").onclick = (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
     if (a === "x") return closeSheet();
-    const s = byId(+$("#uS").value), { g, h, failed, pct } = vals();
+    const s = byId(+$("#uS").value), { g, h, failed, pct, flush } = vals();
     if (g <= 0 && !failed) return toast("Bitte Gramm eingeben");
     if (plan) {
       (doc.queue ||= []).push({ uid: newUid(), t: nowMs(), name: $("#uN").value.trim() || "Druck", grams: g, hours: h, spool_uid: s.uid });
@@ -568,11 +632,16 @@ function useSheet(pre, opt = {}) {
     if (opt.queueUid) doc.queue = (doc.queue || []).filter((x) => x.uid !== opt.queueUid);
     if (s.sealed) { s.sealed = false; s.opened = today(); }
     const d = new Date();
-    doc.history.unshift({ uid: newUid(), t: nowMs(), name: $("#uN").value.trim() || "Druck", grams: g, hours: h,
-      cost_material: +(g * ppg(s)).toFixed(4), cost_power: +((h * settings.watts / 1000) * settings.kwh).toFixed(4), file: "",
+    const rec = { uid: newUid(), t: nowMs(), name: $("#uN").value.trim() || "Druck", grams: g, hours: h,
+      cost_material: +(g * ppg(s)).toFixed(4), cost_power: +((h * settings.watts / 1000) * settings.kwh).toFixed(4),
+      cost_machine: +(h * machineRate()).toFixed(4), file: "",
       failed, pct: failed ? pct : 100,
       spool_id: s.id, spool_uid: s.uid, spool: label(s), material: s.material || "",
-      date: `${today()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` });
+      date: `${today()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` };
+    if (flush) rec.flush_g = +flush.toFixed(2);
+    if ($("#uPr").value.trim()) rec.project = $("#uPr").value.trim();
+    if (failed && $("#uR").value) rec.fail_reason = $("#uR").value;
+    doc.history.unshift(rec);
     closeSheet(); commit();
     toast(`${fmtG(g)} gebucht · Rest ${fmtG(s.remaining_g)}`);
   };
@@ -593,7 +662,7 @@ function weighSheet(s) {
   };
 }
 
-function editSheet(s) {
+function editSheet(s, preset) {
   const isNew = !s;
   if (isNew) {
     const b = top("brand") || "Anycubic", m = top("material") || "PLA";
@@ -602,6 +671,7 @@ function editSheet(s) {
       price: num(top("price", `${b}|${m}`) || top("price", b) || top("price", "*"), 18.99),
       diameter: num(top("diameter", b) || top("diameter", "*"), 1.75), sealed: true, note: "", dried: "" };
     s.remaining_g = s.net_g;
+    if (preset) Object.assign(s, preset);
   }
   const dl = (id, vals) => `<datalist id="${id}">${vals.map((v) => `<option value="${esc(v)}">`).join("")}</datalist>`;
   const de = (v) => String(v ?? "").replace(".", ",");
@@ -610,12 +680,14 @@ function editSheet(s) {
     <label class="f">Marke / Hersteller<input id="eB" list="dlB" value="${esc(s.brand)}"></label>${dl("dlB", allBrands())}
     <label class="f">Material<input id="eM" list="dlM" value="${esc(s.material)}"></label>${dl("dlM", byUsage(MATERIALS, "material"))}
     <div class="row2"><label class="f">Farbe (Name)<input id="eC" value="${esc(s.color_name)}"></label><label class="f">Farbmuster<input id="eX" type="color" value="${esc(s.color || "#888888")}"></label></div>
+    <div class="row2"><label class="check" style="margin-top:22px"><input type="checkbox" id="eX2on"${s.color2 ? " checked" : ""}> Zweifarbig / Verlauf</label><label class="f">2. Farbe<input id="eX2" type="color" value="${esc(s.color2 || "#ffffff")}"></label></div>
     <div class="row2"><label class="f">Fach<select id="eF"><option value="">–</option>${FAECHER.filter((f) => !fachOff(f) || s.fach === f).map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}<optgroup label="Am Drucker">${PRINTER_SLOTS.map((f) => `<option${s.fach === f ? " selected" : ""}>${f}</option>`).join("")}</optgroup></select></label>
       <label class="f">&nbsp;<button type="button" class="btn" id="eFs" style="width:100%;margin-top:4px">Fach vorschlagen</button></label></div>
     <label class="f">Lagerort<input id="eL" list="dlL" value="${esc(s.location)}"></label>${dl("dlL", locations())}
     <div class="row2"><label class="f">Düse (°C)<input id="eTn" inputmode="numeric" value="${esc(s.temp_nozzle || "")}"></label><label class="f">Bett (°C)<input id="eTb" inputmode="numeric" value="${esc(s.temp_bed || "")}"></label></div>
     <div class="row2"><label class="f">Netto neu (g)<input id="eN" inputmode="decimal" value="${de(s.net_g)}"></label><label class="f">Restmenge (g)<input id="eR" inputmode="decimal" value="${de(Math.round(s.remaining_g))}"></label></div>
     <div class="row2"><label class="f">Leerspule (g)<input id="eE" inputmode="decimal" value="${de(s.empty_g)}"></label><label class="f">Preis (€)<input id="eP" inputmode="decimal" value="${de(s.price)}"></label></div>
+    <div class="row2"><label class="f">Bewertung<select id="eRt">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(s.rating || 0) === n ? " selected" : ""}>${n ? "★".repeat(n) : "–"}</option>`).join("")}</select></label><label class="f">Barcode (EAN)<input id="eEan" inputmode="numeric" value="${esc(s.ean || "")}"></label></div>
     <label class="f">Notiz<input id="eO" value="${esc(s.note)}"></label>
     <label class="check"><input type="checkbox" id="eS"${s.sealed ? " checked" : ""}> Noch eingeschweißt (ungeöffnet)</label>
     <div class="acts"><button class="btn" data-a="x">Abbrechen</button><button class="btn pri" data-a="ok">Speichern</button></div>`);
@@ -629,6 +701,7 @@ function editSheet(s) {
     }
   };
   $("#eB").addEventListener("change", applyMem); $("#eM").addEventListener("change", applyMem);
+  $("#eX2").addEventListener("input", () => { $("#eX2on").checked = true; });
   $("#eC").addEventListener("input", () => {
     const c = ((doc.memory || {}).color || {})[$("#eC").value.trim().toLowerCase()];
     if (c && $("#eX").value === autoColor) { $("#eX").value = c; autoColor = c; }
@@ -677,6 +750,7 @@ function editSheet(s) {
     Object.assign(s, { brand, material: $("#eM").value.trim(), color_name: $("#eC").value.trim(), color: $("#eX").value,
       location: $("#eL").value.trim(), net_g: net, empty_g: num($("#eE").value, 0), price: num($("#eP").value, 0),
       note: $("#eO").value.trim(), sealed: $("#eS").checked,
+      color2: $("#eX2on").checked ? $("#eX2").value : "", rating: +$("#eRt").value || 0, ean: $("#eEan").value.replace(/\D/g, ""),
       temp_nozzle: num($("#eTn").value, 0), temp_bed: num($("#eTb").value, 0) });
     if (wasSealed && !s.sealed) s.opened = today();
     if (isNew) { Object.assign(s, { id: nextId(), uid: newUid(), added: today(), opened: "", diameter: s.diameter || 1.75 }); setRest(s, rest); doc.spools.push(s); }
@@ -691,23 +765,39 @@ function scanSheet() {
   if (!("BarcodeDetector" in window) || !navigator.mediaDevices) {
     return toast("Scannen hier nicht möglich – einfach mit der Kamera-App den QR-Code scannen.");
   }
-  openSheet(`<h3>QR-Code scannen</h3><div class="m">Halte die Kamera auf das Etikett der Spule.</div><video id="scanVideo" playsinline muted></video>
+  openSheet(`<h3>Scannen</h3><div class="m">Halte die Kamera auf das QR-Etikett der Spule – oder auf den Barcode (EAN) einer neuen Spule.</div><video id="scanVideo" playsinline muted></video>
     <div class="acts"><button class="btn wide" data-a="x">Abbrechen</button></div>`);
   let stream = null, timer = null;
   const stop = () => { clearInterval(timer); if (stream) stream.getTracks().forEach((t) => t.stop()); };
   $("#sheet").onclick = (e) => { if (e.target.closest("[data-a='x']")) { stop(); closeSheet(); } };
   $("#sheetBg").addEventListener("click", stop, { once: true });
-  const det = new BarcodeDetector({ formats: ["qr_code"] });
+  let det;
+  try { det = new BarcodeDetector({ formats: ["qr_code", "ean_13", "ean_8", "upc_a", "upc_e"] }); } catch { det = new BarcodeDetector({ formats: ["qr_code"] }); }
   navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then((st) => {
     stream = st; const v = $("#scanVideo"); v.srcObject = st; v.play();
     timer = setInterval(async () => {
       try {
         const codes = await det.detect(v);
         const m = codes.map((c) => c.rawValue.match(/#s=([0-9a-f]+)/)).find(Boolean);
-        if (m) { stop(); const sp = byUid(m[1]); closeSheet(); if (sp) spoolSheet(sp); else toast("Spule nicht gefunden"); }
+        if (m) { stop(); const sp = byUid(m[1]); closeSheet(); if (sp) spoolSheet(sp); else toast("Spule nicht gefunden"); return; }
+        const ean = codes.map((c) => c.rawValue).find((v) => /^\d{8,14}$/.test(v));
+        if (ean) { stop(); closeSheet(); eanFound(ean); }
       } catch {}
     }, 350);
   }).catch(() => { closeSheet(); toast("Kein Kamera-Zugriff"); });
+}
+function eanFound(ean) {
+  const same = doc.spools.filter((s) => (s.ean || "") === ean);
+  if (same.length) {
+    const x = same[same.length - 1], keep = ["brand", "material", "color_name", "color", "color2", "net_g", "empty_g", "price", "diameter", "temp_nozzle", "temp_bed", "shop_url", "ean"];
+    const pre = Object.fromEntries(keep.filter((k) => x[k] != null).map((k) => [k, x[k]]));
+    pre.remaining_g = pre.net_g || 1000; pre.sealed = true; pre.rating = 0;
+    toast(`Barcode bekannt: ${x.brand || ""} ${x.material || ""} ${x.color_name || ""} – bitte kurz prüfen`);
+    editSheet(null, pre);
+  } else {
+    toast("Neuer Barcode – leg die Spule einmal an, beim nächsten Mal geht's automatisch");
+    editSheet(null, { ean });
+  }
 }
 function go(view) {
   ui.view = view;
