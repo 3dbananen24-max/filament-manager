@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.25";
+const APP_VERSION = "4.26";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -1016,7 +1016,9 @@ function orderSheet(o, preset = {}) {
     if (r.grams) $("#oG").value = nf(Math.round(r.grams * 10) / 10);
     if (r.hours) { const mm = Math.round(r.hours * 60); $("#oH").value = Math.floor(mm / 60); $("#oM").value = mm % 60; }
     if (!num($("#oP").value)) { const v = vals(); if (v.g || v.h) $("#oP").value = salePrice(v.s, v.g, v.h).price.toFixed(2).replace(".", ","); }
-    $("#oLinfo").innerHTML = `<span class="good">✓ ${esc(src)}:</span> ${r.hours ? fmtH(r.hours) : "Zeit ?"} · ${r.grams ? fmtG(r.grams) : "Gramm ?"}` + (r.grams ? "" : " – Gramm bitte selbst eintragen");
+    $("#oLinfo").innerHTML = r.estimate
+      ? `<span class="good">≈ Schätzung aus ${esc(src)}:</span> ca. ${fmtH(r.hours)} · ca. ${fmtG(r.grams)}<br><small>gerechnet mit 15 % Füllung und 3 Wänden – genauer wird's mit einer geslicten 3MF</small>`
+      : `<span class="good">✓ ${esc(src)}:</span> ${r.hours ? fmtH(r.hours) : "Zeit ?"} · ${r.grams ? fmtG(r.grams) : "Gramm ?"}` + (r.grams ? "" : " – Gramm bitte selbst eintragen");
     upd();
   };
   openSheet(`<h3>${isNew ? (cur.status === "Angebot" ? "Neues Angebot" : "Neuer Auftrag") : (cur.status === "Angebot" ? "Angebot" : "Auftrag")}</h3>
@@ -1026,7 +1028,7 @@ function orderSheet(o, preset = {}) {
         : `<div class="m" style="margin-top:4px">Noch keine Drucke im Verlauf. Sobald du einen Druck buchst (am PC oder hier), kannst du ihn hier auswählen.</div>`}</div>
     <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🔗 Modell-Link oder Datei</b>
       <input id="oL" type="url" inputmode="url" value="${esc(cur.link || "")}" placeholder="Link einfügen, z. B. makerworld.com/…" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px">
-      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code / ZIP<input type="file" id="oFile" multiple hidden></label></div>
+      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">STL / 3MF / ZIP<input type="file" id="oFile" multiple hidden></label></div>
       <div class="m" id="oLinfo" style="margin-top:4px;font-size:13px">Füllt Druckzeit und Gramm automatisch aus.</div></div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
@@ -1095,10 +1097,10 @@ function orderSheet(o, preset = {}) {
       const list = await parseSlicerFiles(files);
       if (list.length === 1) fillFrom(list[0], list[0].name);
       else {
-        const all = { name: `Alle ${list.length} Teile zusammen`, hours: list.reduce((a, x) => a + (x.hours || 0), 0), grams: list.reduce((a, x) => a + (x.grams || 0), 0), plates: 0 };
+        const all = { name: `Alle ${list.length} Teile zusammen`, hours: list.reduce((a, x) => a + (x.hours || 0), 0), grams: list.reduce((a, x) => a + (x.grams || 0), 0), plates: 0, estimate: list.some((x) => x.estimate) };
         const p = await pickProfile({ profiles: [all, ...list.map((x) => ({ ...x, plates: 0 }))] }, "Welche Datei?");
         if (!p) $("#oLinfo").textContent = "Abgebrochen.";
-        else fillFrom(p === all ? { ...all, name: "" } : p, p === all ? `${list.length} Dateien zusammen` : p.name);
+        else fillFrom(p === all ? { ...all, name: "" } : p, p === all ? `${list.length} Dateien` : p.name);
       }
     } catch (err) { $("#oLinfo").innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
     e.target.value = "";
@@ -1299,6 +1301,47 @@ async function unzipEntries(buf, want, binary = false) {      // kleiner ZIP-Les
   }
   return out;
 }
+// ---- Schätzung aus reinen Modelldateien (STL / ungeslicte 3MF): Volumen + Oberfläche → Gramm und ca. Druckzeit
+const EST = { infill: 0.15, shell_mm: 1.2, rate: 8, overhead: 1.2 };   // 15 % Füllung, ~3 Wände, 8 mm³/s im Schnitt
+function meshStats(tris) {          // tris: Float32Array/Array mit 9 Zahlen pro Dreieck (mm)
+  let vol = 0, area = 0;
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = [tris[i], tris[i + 1], tris[i + 2], tris[i + 3], tris[i + 4], tris[i + 5], tris[i + 6], tris[i + 7], tris[i + 8]];
+    vol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+    area += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+  }
+  return { vol: Math.abs(vol), area };
+}
+function estimateFromMesh({ vol, area }, density = 1.24) {
+  const V = vol / 1000, shell = Math.min(V, area / 100 * EST.shell_mm / 10);          // cm³
+  const used = shell + (V - shell) * EST.infill, grams = used * density;
+  const hours = used * 1000 / EST.rate / 3600 * EST.overhead + (used > 0 ? 0.1 : 0);
+  return { grams: Math.round(grams * 10) / 10, hours, estimate: true };
+}
+function stlTris(buf) {
+  const dv = new DataView(buf), n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+  if (buf.byteLength === 84 + n * 50 && n > 0) {              // binäre STL
+    const t = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) t[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+    return t;
+  }
+  const txt = new TextDecoder().decode(buf), out = [];         // ASCII-STL
+  for (const m of txt.matchAll(/vertex\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)/g)) out.push(+m[1], +m[2], +m[3]);
+  if (!out.length) throw new Error("STL-Datei konnte nicht gelesen werden");
+  return out;
+}
+function modelTris(xml) {           // 3MF-Netz(e) aus 3D/3dmodel.model
+  const out = [];
+  for (const mesh of xml.split(/<mesh[\s>]/).slice(1)) {
+    const v = [...mesh.matchAll(/<vertex\s+x="([-\d.eE+]+)"\s+y="([-\d.eE+]+)"\s+z="([-\d.eE+]+)"/g)].map((m) => [+m[1], +m[2], +m[3]]);
+    for (const m of mesh.matchAll(/<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"/g)) {
+      const a = v[+m[1]], b = v[+m[2]], c = v[+m[3]]; if (a && b && c) out.push(...a, ...b, ...c);
+    }
+  }
+  return out;
+}
+const stlName = (n) => n.split("/").pop().replace(/\.(stl|3mf)$/i, "");
 const zipNames = (buf) => {             // nur das Inhaltsverzeichnis eines ZIPs lesen
   const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder(), out = [];
   let e = buf.byteLength - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
@@ -1313,7 +1356,8 @@ const zipNames = (buf) => {             // nur das Inhaltsverzeichnis eines ZIPs
 const SLICED = /\.(3mf|gcode|gco|g)$/i, MODEL_ONLY = /\.(stl|step|stp|obj|f3d|scad)$/i;
 // Liest eine oder mehrere Dateien – auch ZIP-Ordner mit mehreren 3MF/G-Code-Dateien. Ergebnis: Liste [{name, hours, grams}]
 async function parseSlicerFiles(files) {
-  const out = [], errs = [], stlOnly = [];
+  const out = [], errs = [], est = [];
+  const addStl = async (name, buf) => { try { est.push({ ...estimateFromMesh(meshStats(stlTris(buf))), name: stlName(name) }); } catch (er) { errs.push(`${name}: ${er.message}`); } };
   for (const file of files) {
     const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer()), isZip = magic[0] === 0x50 && magic[1] === 0x4b;
     if (isZip && !/\.3mf$/i.test(file.name)) {
@@ -1322,21 +1366,21 @@ async function parseSlicerFiles(files) {
         try { out.push(await parseSlicerFile(file)); } catch (er) { errs.push(er.message); }
         continue;
       }
-      const inner = await unzipEntries(buf, (n) => SLICED.test(n) && !n.startsWith("__MACOSX"), true);
+      const inner = await unzipEntries(buf, (n) => (SLICED.test(n) || /\.stl$/i.test(n)) && !n.startsWith("__MACOSX"), true);
       for (const [n, data] of Object.entries(inner)) {
+        if (/\.stl$/i.test(n)) { await addStl(n, data.buffer); continue; }
         try { out.push(await parseSlicerFile(new File([data], n.split("/").pop()))); } catch (er) { errs.push(`${n.split("/").pop()}: ${er.message}`); }
       }
-      if (!Object.keys(inner).length) (names.some((n) => MODEL_ONLY.test(n)) ? stlOnly : errs).push(file.name);
+      if (!Object.keys(inner).length) errs.push(names.some((n) => MODEL_ONLY.test(n)) ? "Im Ordner sind nur STEP/OBJ-Dateien – die kann die App nicht lesen. Bitte STL oder 3MF nehmen." : `${file.name}: keine 3MF-, G-Code- oder STL-Datei gefunden`);
       continue;
     }
-    if (MODEL_ONLY.test(file.name)) { stlOnly.push(file.name); continue; }
+    if (/\.stl$/i.test(file.name)) { await addStl(file.name, await file.arrayBuffer()); continue; }
+    if (MODEL_ONLY.test(file.name)) { errs.push(`${file.name}: STEP/OBJ kann die App nicht lesen – bitte STL oder 3MF nehmen.`); continue; }
     try { out.push(await parseSlicerFile(file)); } catch (er) { errs.push(files.length > 1 ? `${file.name}: ${er.message}` : er.message); }
   }
-  if (!out.length) {
-    if (stlOnly.length) throw new Error("Im Ordner sind nur Modelldateien (STL/STEP) – die haben noch keine Druckzeit. Bitte erst im Slicer slicen und als 3MF oder G-Code speichern – oder auf der Modellseite das Druckprofil als 3MF laden.");
-    throw new Error(errs[0] || "Keine 3MF- oder G-Code-Datei gefunden.");
-  }
-  return out;
+  const all = out.length ? out : est;          // echte Slicer-Daten haben Vorrang vor Schätzungen
+  if (!all.length) throw new Error(errs[0] || "Keine 3MF-, G-Code- oder STL-Datei gefunden.");
+  return all;
 }
 async function parseSlicerFile(file) {
   let r = {};
@@ -1350,7 +1394,12 @@ async function parseSlicerFile(file) {
       if (w > 0 && !r.grams) r.grams = w; if (pr && !r.hours) r.hours = pr / 3600;
       const mt = x.match(/<filament[^>]*type="([^"]+)"/); if (mt && !r.material) r.material = mt[1];
     }
-    if (!g && !info) throw new Error("Diese 3MF ist nicht gesliced (Projektdatei). Bitte das Druckprofil als gesliced 3MF / G-Code laden.");
+    if (!g && !info) {                         // Projekt-3MF ohne Druckdaten → aus dem Modell schätzen
+      const m = await unzipEntries(await file.arrayBuffer(), (n) => /\.model$/i.test(n));
+      const tris = Object.values(m).flatMap((x) => modelTris(x));
+      if (!tris.length) throw new Error("Diese 3MF enthält keine Druckdaten und kein lesbares Modell.");
+      return { ...estimateFromMesh(meshStats(tris)), name: stlName(file.name) };
+    }
   } else {
     const head = await file.slice(0, 262144).text(), tail = file.size > 786432 ? await file.slice(file.size - 524288).text() : await file.slice(262144).text();
     r = parseGcodeText(head + "\n" + tail);
@@ -1378,7 +1427,7 @@ function pickProfile(info, title = "Druckprofil wählen") {
   return new Promise((ok) => {
     if (info.profiles.length === 1) return ok(info.profiles[0]);
     const box = document.createElement("div"); box.className = "pick";
-    box.innerHTML = `<div class="pickc"><b>${esc(title)}</b>${info.profiles.map((p, i) => `<button class="btn wide" data-p="${i}" style="margin-top:8px;text-align:left">${esc(p.name)}<br><small class="m">${p.hours ? fmtH(p.hours) : "?"}${p.grams ? " · " + fmtG(p.grams) : ""}${p.plates > 1 ? ` · ${p.plates} Platten` : ""}</small></button>`).join("")}
+    box.innerHTML = `<div class="pickc"><b>${esc(title)}</b>${info.profiles.map((p, i) => `<button class="btn wide" data-p="${i}" style="margin-top:8px;text-align:left">${esc(p.name)}<br><small class="m">${p.estimate ? "≈ " : ""}${p.hours ? fmtH(p.hours) : "?"}${p.grams ? " · " + fmtG(p.grams) : ""}${p.plates > 1 ? ` · ${p.plates} Platten` : ""}</small></button>`).join("")}
       <button class="btn wide" data-p="-1" style="margin-top:10px">Abbrechen</button></div>`;
     box.onclick = (e) => { const b = e.target.closest("[data-p]"); if (!b) return; box.remove(); ok(+b.dataset.p >= 0 ? info.profiles[+b.dataset.p] : null); };
     document.body.appendChild(box);

@@ -38,7 +38,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.25"
+APP_VERSION = "4.26"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -1137,19 +1137,78 @@ def read_head_tail(f, head=262144, tail=524288):
     return (a + b"\n" + f.read()).decode("utf-8", "ignore")
 
 
+EST = {"infill": 0.15, "shell_mm": 1.2, "rate": 8, "overhead": 1.2}    # wie in der Handy-App
+
+
+def mesh_stats(tris):
+    """Volumen (mm³) und Oberfläche (mm²) aus Dreiecken [(ax,ay,az,bx,…,cz), …]."""
+    vol = area = 0.0
+    for ax, ay, az, bx, by, bz, cx, cy, cz in tris:
+        vol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6
+        ux, uy, uz, vx, vy, vz = bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az
+        area += math.sqrt((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2 + (ux * vy - uy * vx) ** 2) / 2
+    return abs(vol), area
+
+
+def estimate_from_mesh(vol, area, density=1.24):
+    """Schätzung ohne Slicer: Wände + 15 % Füllung → Gramm und ca. Druckzeit."""
+    v = vol / 1000
+    shell = min(v, area / 100 * EST["shell_mm"] / 10)
+    used = shell + (v - shell) * EST["infill"]
+    hours = used * 1000 / EST["rate"] / 3600 * EST["overhead"] + (0.1 if used > 0 else 0)
+    return {"grams": round(used * density, 1), "hours": hours, "estimate": True}
+
+
+def stl_tris(data):
+    import struct
+    if len(data) >= 84:
+        n = struct.unpack_from("<I", data, 80)[0]
+        if n and len(data) == 84 + n * 50:                                   # binäre STL
+            return [struct.unpack_from("<9f", data, 84 + i * 50 + 12) for i in range(n)]
+    pts = [tuple(map(float, m)) for m in re.findall(rb"vertex\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)", data)]
+    if not pts:
+        raise ValueError("STL-Datei konnte nicht gelesen werden")
+    return [pts[i] + pts[i + 1] + pts[i + 2] for i in range(0, len(pts) - 2, 3)]
+
+
+def model_tris(xml):
+    """Dreiecke aus einer 3MF-Modelldatei (3D/3dmodel.model)."""
+    out = []
+    for mesh in re.split(r"<mesh[\s>]", xml)[1:]:
+        v = [tuple(map(float, m)) for m in re.findall(r'<vertex\s+x="([-\d.eE+]+)"\s+y="([-\d.eE+]+)"\s+z="([-\d.eE+]+)"', mesh)]
+        for a, b, c in re.findall(r'<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"', mesh):
+            a, b, c = int(a), int(b), int(c)
+            if max(a, b, c) < len(v):
+                out.append(v[a] + v[b] + v[c])
+    return out
+
+
+def estimate_stl(name, data):
+    r = estimate_from_mesh(*mesh_stats(stl_tris(data)))
+    r["name"] = re.sub(r"\.stl$", "", os.path.basename(name), flags=re.I)
+    return r
+
+
 def parse_slicer_files(path):
     """Eine Slicer-Datei oder ein ZIP-Ordner mit mehreren 3MF/G-Code-Dateien → Liste von Ergebnissen."""
+    if path.lower().endswith(".stl"):
+        with open(path, "rb") as f:
+            return [estimate_stl(path, f.read())]
     if not path.lower().endswith(".zip"):
         return [parse_slicer_file(path)]
     import tempfile
-    out, errs, stl = [], [], False
+    out, errs, est = [], [], []
     with zipfile.ZipFile(path) as z, tempfile.TemporaryDirectory() as tmp:
         for n in z.namelist():
             base = os.path.basename(n)
             if n.startswith("__MACOSX") or not base:
                 continue
-            if re.search(r"\.(stl|step|stp|obj|f3d|scad)$", base, re.I):
-                stl = True
+            if base.lower().endswith(".stl"):
+                try:
+                    est.append(estimate_stl(base, z.read(n)))
+                except Exception as e:
+                    errs.append(f"{base}: {e}")
+                continue
             if not re.search(r"\.(3mf|gcode|gco|g)$", base, re.I):
                 continue
             dest = os.path.join(tmp, f"{len(out) + len(errs)}_{base}")
@@ -1161,12 +1220,10 @@ def parse_slicer_files(path):
                 out.append(r)
             except Exception as e:
                 errs.append(f"{base}: {e}")
-    if not out:
-        if stl:
-            raise ValueError("Im Ordner sind nur Modelldateien (STL/STEP) – die haben noch keine Druckzeit.\n"
-                             "Bitte erst im Slicer slicen und als 3MF/G-Code speichern – oder auf der Modellseite das Druckprofil als 3MF laden.")
-        raise ValueError(errs[0] if errs else "Im ZIP wurde keine 3MF- oder G-Code-Datei gefunden.")
-    return out
+    res = out or est                          # echte Slicer-Daten haben Vorrang vor Schätzungen
+    if not res:
+        raise ValueError(errs[0] if errs else "Im ZIP wurde keine 3MF-, G-Code- oder STL-Datei gefunden.")
+    return res
 
 
 def parse_slicer_file(path):
@@ -1194,6 +1251,11 @@ def parse_slicer_file(path):
                 if m:
                     r.setdefault("color", m.group(1))
             if not gc and not info:
+                tris = [t for n in names if n.lower().endswith(".model") for t in model_tris(z.read(n).decode("utf-8", "ignore"))]
+                if tris:                       # Projekt-3MF ohne Druckdaten → aus dem Modell schätzen
+                    r = estimate_from_mesh(*mesh_stats(tris))
+                    r["name"] = re.sub(r"\.3mf$", "", os.path.basename(path), flags=re.I)
+                    return r
                 raise ValueError("Diese 3MF-Datei ist nicht gesliced (Projektdatei ohne Druckdaten).\n"
                                  "Bitte zuerst slicen und als G-Code bzw. „gesliced 3MF“ exportieren.")
     else:
@@ -2113,7 +2175,7 @@ class OrderDialog(Dialog):
     def load_file(self):
         p = filedialog.askopenfilename(parent=self, title="Slicer-Datei wählen",
                                        initialdir=self.store.settings.get("watch_folder") or None,
-                                       filetypes=[("Slicer-Dateien / ZIP", "*.gcode *.gco *.g *.3mf *.zip"), ("Alle Dateien", "*.*")])
+                                       filetypes=[("Slicer-Dateien / STL / ZIP", "*.gcode *.gco *.g *.3mf *.stl *.zip"), ("Alle Dateien", "*.*")])
         if not p:
             return
         try:
@@ -2123,7 +2185,8 @@ class OrderDialog(Dialog):
             return
         info = infos[0]
         if len(infos) > 1:
-            total = {"name": "", "grams": sum(x.get("grams", 0) for x in infos), "hours": sum(x.get("hours", 0) for x in infos)}
+            total = {"name": "", "grams": sum(x.get("grams", 0) for x in infos), "hours": sum(x.get("hours", 0) for x in infos),
+                     "estimate": any(x.get("estimate") for x in infos)}
             choices = [total] + infos
             d = Dialog(self.app, "Welche Datei?")
             lb = tk.Listbox(d.body, width=60, height=min(len(choices), 12), activestyle="none")
@@ -2143,6 +2206,9 @@ class OrderDialog(Dialog):
         self.e_g.var.set(f"{info['grams']:.1f}".replace(".", ","))
         if info.get("hours"):
             self.e_h.set_hours(info["hours"])
+        if info.get("estimate") or any(x.get("estimate") for x in infos):
+            messagebox.showinfo(APP_NAME, f"Schätzung aus dem Modell: ca. {fmt_g(info['grams'])} und ca. {fmt_h(info['hours'])}.\n\n"
+                                "Gerechnet mit 15 % Füllung und 3 Wänden – genauer wird's mit einer geslicten 3MF.", parent=self)
         if not self.e_name.var.get().strip() and info.get("name"):
             self.e_name.var.set(info.get("name", ""))
         if self.cb.current() <= 0:
