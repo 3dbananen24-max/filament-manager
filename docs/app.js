@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.24";
+const APP_VERSION = "4.25";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -1026,7 +1026,7 @@ function orderSheet(o, preset = {}) {
         : `<div class="m" style="margin-top:4px">Noch keine Drucke im Verlauf. Sobald du einen Druck buchst (am PC oder hier), kannst du ihn hier auswählen.</div>`}</div>
     <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🔗 Modell-Link oder Datei</b>
       <input id="oL" type="url" inputmode="url" value="${esc(cur.link || "")}" placeholder="Link einfügen, z. B. makerworld.com/…" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px">
-      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code<input type="file" id="oFile" hidden></label></div>
+      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code / ZIP<input type="file" id="oFile" multiple hidden></label></div>
       <div class="m" id="oLinfo" style="margin-top:4px;font-size:13px">Füllt Druckzeit und Gramm automatisch aus.</div></div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
@@ -1089,9 +1089,18 @@ function orderSheet(o, preset = {}) {
     if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“."); }
   });
   $("#oFile").addEventListener("change", async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    $("#oLinfo").textContent = "Lese Datei …";
-    try { fillFrom(await parseSlicerFile(f), f.name); } catch (err) { $("#oLinfo").innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+    const files = [...e.target.files]; if (!files.length) return;
+    $("#oLinfo").textContent = files.length > 1 ? `Lese ${files.length} Dateien …` : "Lese Datei …";
+    try {
+      const list = await parseSlicerFiles(files);
+      if (list.length === 1) fillFrom(list[0], list[0].name);
+      else {
+        const all = { name: `Alle ${list.length} Teile zusammen`, hours: list.reduce((a, x) => a + (x.hours || 0), 0), grams: list.reduce((a, x) => a + (x.grams || 0), 0), plates: 0 };
+        const p = await pickProfile({ profiles: [all, ...list.map((x) => ({ ...x, plates: 0 }))] }, "Welche Datei?");
+        if (!p) $("#oLinfo").textContent = "Abgebrochen.";
+        else fillFrom(p === all ? { ...all, name: "" } : p, p === all ? `${list.length} Dateien zusammen` : p.name);
+      }
+    } catch (err) { $("#oLinfo").innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
     e.target.value = "";
   });
   if ($("#oFrom")) $("#oFrom").addEventListener("change", (e) => {
@@ -1273,18 +1282,59 @@ function parseGcodeText(t) {          // wie parse_gcode_text am PC
   if ((m = t.match(/;\s*filament_diameter\s*=\s*([\d.]+)/i))) r.diameter = +m[1];
   return r;
 }
-async function unzipEntries(buf, want) {      // kleiner ZIP-Leser (3MF) – nur benötigte Dateien
+async function unzipEntries(buf, want, binary = false) {      // kleiner ZIP-Leser (3MF/ZIP) – nur benötigte Dateien
   const dv = new DataView(buf), u8 = new Uint8Array(buf), out = {};
   let e = buf.byteLength - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0) throw new Error("Keine gültige 3MF-Datei");
+  if (e < 0) throw new Error("Keine gültige 3MF/ZIP-Datei");
   let p = dv.getUint32(e + 16, true); const n = dv.getUint16(e + 10, true), dec = new TextDecoder();
   for (let k = 0; k < n; k++) {
     const meth = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
     const name = dec.decode(u8.subarray(p + 46, p + 46 + nl)); p += 46 + nl + xl + cl;
     if (!want(name)) continue;
     const ds = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), raw = u8.subarray(ds, ds + csize);
-    if (meth === 0) out[name] = dec.decode(raw);
-    else if (meth === 8) out[name] = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    let data = null;
+    if (meth === 0) data = raw.slice();
+    else if (meth === 8) data = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    if (data) out[name] = binary ? data : dec.decode(data);
+  }
+  return out;
+}
+const zipNames = (buf) => {             // nur das Inhaltsverzeichnis eines ZIPs lesen
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder(), out = [];
+  let e = buf.byteLength - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) return out;
+  let p = dv.getUint32(e + 16, true);
+  for (let k = 0, n = dv.getUint16(e + 10, true); k < n; k++) {
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    out.push(dec.decode(u8.subarray(p + 46, p + 46 + nl))); p += 46 + nl + xl + cl;
+  }
+  return out;
+};
+const SLICED = /\.(3mf|gcode|gco|g)$/i, MODEL_ONLY = /\.(stl|step|stp|obj|f3d|scad)$/i;
+// Liest eine oder mehrere Dateien – auch ZIP-Ordner mit mehreren 3MF/G-Code-Dateien. Ergebnis: Liste [{name, hours, grams}]
+async function parseSlicerFiles(files) {
+  const out = [], errs = [], stlOnly = [];
+  for (const file of files) {
+    const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer()), isZip = magic[0] === 0x50 && magic[1] === 0x4b;
+    if (isZip && !/\.3mf$/i.test(file.name)) {
+      const buf = await file.arrayBuffer(), names = zipNames(buf);
+      if (names.some((n) => /slice_info\.config$|3D\/3dmodel\.model$/i.test(n))) {          // ist selbst eine 3MF (ohne Endung)
+        try { out.push(await parseSlicerFile(file)); } catch (er) { errs.push(er.message); }
+        continue;
+      }
+      const inner = await unzipEntries(buf, (n) => SLICED.test(n) && !n.startsWith("__MACOSX"), true);
+      for (const [n, data] of Object.entries(inner)) {
+        try { out.push(await parseSlicerFile(new File([data], n.split("/").pop()))); } catch (er) { errs.push(`${n.split("/").pop()}: ${er.message}`); }
+      }
+      if (!Object.keys(inner).length) (names.some((n) => MODEL_ONLY.test(n)) ? stlOnly : errs).push(file.name);
+      continue;
+    }
+    if (MODEL_ONLY.test(file.name)) { stlOnly.push(file.name); continue; }
+    try { out.push(await parseSlicerFile(file)); } catch (er) { errs.push(files.length > 1 ? `${file.name}: ${er.message}` : er.message); }
+  }
+  if (!out.length) {
+    if (stlOnly.length) throw new Error("Im Ordner sind nur Modelldateien (STL/STEP) – die haben noch keine Druckzeit. Bitte erst im Slicer slicen und als 3MF oder G-Code speichern – oder auf der Modellseite das Druckprofil als 3MF laden.");
+    throw new Error(errs[0] || "Keine 3MF- oder G-Code-Datei gefunden.");
   }
   return out;
 }
@@ -1324,11 +1374,11 @@ function fetchModel(url) {
     setTimeout(() => { if (modelCb === ok) { modelCb = null; ok(null); } }, 35000);
   });
 }
-function pickProfile(info) {
+function pickProfile(info, title = "Druckprofil wählen") {
   return new Promise((ok) => {
     if (info.profiles.length === 1) return ok(info.profiles[0]);
     const box = document.createElement("div"); box.className = "pick";
-    box.innerHTML = `<div class="pickc"><b>Druckprofil wählen</b>${info.profiles.map((p, i) => `<button class="btn wide" data-p="${i}" style="margin-top:8px;text-align:left">${esc(p.name)}<br><small class="m">${p.hours ? fmtH(p.hours) : "?"}${p.grams ? " · " + fmtG(p.grams) : ""}${p.plates > 1 ? ` · ${p.plates} Platten` : ""}</small></button>`).join("")}
+    box.innerHTML = `<div class="pickc"><b>${esc(title)}</b>${info.profiles.map((p, i) => `<button class="btn wide" data-p="${i}" style="margin-top:8px;text-align:left">${esc(p.name)}<br><small class="m">${p.hours ? fmtH(p.hours) : "?"}${p.grams ? " · " + fmtG(p.grams) : ""}${p.plates > 1 ? ` · ${p.plates} Platten` : ""}</small></button>`).join("")}
       <button class="btn wide" data-p="-1" style="margin-top:10px">Abbrechen</button></div>`;
     box.onclick = (e) => { const b = e.target.closest("[data-p]"); if (!b) return; box.remove(); ok(+b.dataset.p >= 0 ? info.profiles[+b.dataset.p] : null); };
     document.body.appendChild(box);

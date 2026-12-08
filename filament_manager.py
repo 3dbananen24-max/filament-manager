@@ -27,6 +27,7 @@ import uuid
 import copy
 import math
 import zipfile
+import shutil
 import webbrowser
 from datetime import datetime, date
 import tkinter as tk
@@ -37,7 +38,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.23"
+APP_VERSION = "4.25"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -1136,6 +1137,38 @@ def read_head_tail(f, head=262144, tail=524288):
     return (a + b"\n" + f.read()).decode("utf-8", "ignore")
 
 
+def parse_slicer_files(path):
+    """Eine Slicer-Datei oder ein ZIP-Ordner mit mehreren 3MF/G-Code-Dateien → Liste von Ergebnissen."""
+    if not path.lower().endswith(".zip"):
+        return [parse_slicer_file(path)]
+    import tempfile
+    out, errs, stl = [], [], False
+    with zipfile.ZipFile(path) as z, tempfile.TemporaryDirectory() as tmp:
+        for n in z.namelist():
+            base = os.path.basename(n)
+            if n.startswith("__MACOSX") or not base:
+                continue
+            if re.search(r"\.(stl|step|stp|obj|f3d|scad)$", base, re.I):
+                stl = True
+            if not re.search(r"\.(3mf|gcode|gco|g)$", base, re.I):
+                continue
+            dest = os.path.join(tmp, f"{len(out) + len(errs)}_{base}")
+            with z.open(n) as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            try:
+                r = parse_slicer_file(dest)
+                r["name"] = re.sub(r"^\d+_", "", r["name"], count=1)
+                out.append(r)
+            except Exception as e:
+                errs.append(f"{base}: {e}")
+    if not out:
+        if stl:
+            raise ValueError("Im Ordner sind nur Modelldateien (STL/STEP) – die haben noch keine Druckzeit.\n"
+                             "Bitte erst im Slicer slicen und als 3MF/G-Code speichern – oder auf der Modellseite das Druckprofil als 3MF laden.")
+        raise ValueError(errs[0] if errs else "Im ZIP wurde keine 3MF- oder G-Code-Datei gefunden.")
+    return out
+
+
 def parse_slicer_file(path):
     r = {}
     if path.lower().endswith(".3mf"):
@@ -2080,18 +2113,37 @@ class OrderDialog(Dialog):
     def load_file(self):
         p = filedialog.askopenfilename(parent=self, title="Slicer-Datei wählen",
                                        initialdir=self.store.settings.get("watch_folder") or None,
-                                       filetypes=[("Slicer-Dateien", "*.gcode *.gco *.g *.3mf"), ("Alle Dateien", "*.*")])
+                                       filetypes=[("Slicer-Dateien / ZIP", "*.gcode *.gco *.g *.3mf *.zip"), ("Alle Dateien", "*.*")])
         if not p:
             return
         try:
-            info = parse_slicer_file(p)
+            infos = parse_slicer_files(p)
         except Exception as e:
             messagebox.showerror(APP_NAME, f"Datei konnte nicht gelesen werden:\n{e}", parent=self)
             return
+        info = infos[0]
+        if len(infos) > 1:
+            total = {"name": "", "grams": sum(x.get("grams", 0) for x in infos), "hours": sum(x.get("hours", 0) for x in infos)}
+            choices = [total] + infos
+            d = Dialog(self.app, "Welche Datei?")
+            lb = tk.Listbox(d.body, width=60, height=min(len(choices), 12), activestyle="none")
+            lb.insert("end", f"Alle {len(infos)} Teile zusammen  –  {fmt_h(total['hours'])}, {total['grams']:.0f} g")
+            for x in infos:
+                lb.insert("end", f"{x.get('name', '')}  –  {fmt_h(x.get('hours', 0))}, {x.get('grams', 0):.0f} g")
+            lb.selection_set(0)
+            lb.grid(row=0, column=0, columnspan=2)
+            d.row = 1
+            d.ok = lambda: (setattr(d, "result", lb.curselection()[0] if lb.curselection() else 0), d.destroy())
+            d.buttons("Übernehmen")
+            r = d.show()
+            self.grab_set()
+            if r is None:
+                return
+            info = choices[r]
         self.e_g.var.set(f"{info['grams']:.1f}".replace(".", ","))
         if info.get("hours"):
             self.e_h.set_hours(info["hours"])
-        if not self.e_name.var.get().strip():
+        if not self.e_name.var.get().strip() and info.get("name"):
             self.e_name.var.set(info.get("name", ""))
         if self.cb.current() <= 0:
             s = suggest_spool(self.spools, info)
