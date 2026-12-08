@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.23";
+const APP_VERSION = "4.24";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -548,6 +548,8 @@ function renderMore() {
 
 // ------------------------------------------------------------------ Bottom-Sheets
 // ---- Versionsanzeige: oben im Kopf, Antippen zeigt alle Versionen und ob es Neues gibt
+const APK_MIN = "4.24";   // ab dieser APK gehen Drucken, Teilen, Link-Auslesen und Dateiauswahl
+const apkOld = () => (!!window.FMAndroid || navigator.userAgent.includes("FilamentApp")) && !(apkVersion() && vNum(apkVersion()) >= vNum(APK_MIN));
 const REL = "https://github.com/3dbananen24-max/filament-manager/releases/latest/download/";
 const apkVersion = () => { try { return window.FMAndroid && FMAndroid.version ? FMAndroid.version() : null; } catch { return null; } };
 const vNum = (v) => String(v || "0").split(".").map(Number).reduce((a, x, i) => a + (x || 0) / 1000 ** i, 0);
@@ -560,7 +562,7 @@ async function versionSheet() {
   const row = (t, v, note) => `<div class="row"><div><b>${t}</b>${note ? `<br><small>${note}</small>` : ""}</div><div class="x"><b>${esc(v)}</b></div></div>`;
   openSheet(`<h3>Versionen</h3>
     ${row("Handy-App (Funktionen)", APP_VERSION, `<span id="vChk" class="m">prüfe auf GitHub …</span>`)}
-    ${inApp ? row("Android-App (installierte APK)", apk || "alt", apk && vNum(apk) >= vNum("4.22") ? `<span class="good">✓ aktuell genug</span>`
+    ${inApp ? row("Android-App (installierte APK)", apk || "alt", apk && vNum(apk) >= vNum(APK_MIN) ? `<span class="good">✓ aktuell genug</span>`
       : `<span class="bad">Bitte neue APK installieren</span> – sonst gehen Drucken und Teilen nicht`) : row("Geöffnet im Browser", "–", "keine APK nötig")}
     ${row("PC-Programm", "", `Die Version steht am PC oben im Fenstertitel.`)}
     <div class="acts">${inApp ? `<a class="btn wide" href="${REL}Filament-Manager.apk">📲 Neueste Android-App laden</a>` : ""}
@@ -575,7 +577,7 @@ async function versionSheet() {
 async function versionBadge() {
   const b = $("#verBadge"); b.textContent = "v" + APP_VERSION;
   const l = await latestVersion(), apk = apkVersion(), inApp = !!window.FMAndroid || navigator.userAgent.includes("FilamentApp");
-  const old = (l && vNum(l) > vNum(APP_VERSION)) || (inApp && !(apk && vNum(apk) >= vNum("4.22")));
+  const old = (l && vNum(l) > vNum(APP_VERSION)) || (inApp && !(apk && vNum(apk) >= vNum(APK_MIN)));
   b.classList.toggle("new", !!old); if (old) b.textContent = "v" + APP_VERSION + " · Update";
 }
 $("#verBadge").addEventListener("click", versionSheet);
@@ -1024,7 +1026,7 @@ function orderSheet(o, preset = {}) {
         : `<div class="m" style="margin-top:4px">Noch keine Drucke im Verlauf. Sobald du einen Druck buchst (am PC oder hier), kannst du ihn hier auswählen.</div>`}</div>
     <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🔗 Modell-Link oder Datei</b>
       <input id="oL" type="url" inputmode="url" value="${esc(cur.link || "")}" placeholder="Link einfügen, z. B. makerworld.com/…" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px">
-      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code<input type="file" id="oFile" accept=".3mf,.gcode,.gco,.g" hidden></label></div>
+      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code<input type="file" id="oFile" hidden></label></div>
       <div class="m" id="oLinfo" style="margin-top:4px;font-size:13px">Füllt Druckzeit und Gramm automatisch aus.</div></div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
@@ -1082,6 +1084,9 @@ function orderSheet(o, preset = {}) {
     }
     const p = await pickProfile(info); if (!p) { $("#oLinfo").textContent = "Abgebrochen."; return; }
     fillFrom({ name: info.title || p.name, hours: p.hours, grams: p.grams }, p.name);
+  });
+  $("#oFile").closest("label").addEventListener("click", (e) => {
+    if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“."); }
   });
   $("#oFile").addEventListener("change", async (e) => {
     const f = e.target.files[0]; if (!f) return;
@@ -1285,7 +1290,8 @@ async function unzipEntries(buf, want) {      // kleiner ZIP-Leser (3MF) – nur
 }
 async function parseSlicerFile(file) {
   let r = {};
-  if (/\.3mf$/i.test(file.name)) {
+  const magic = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  if (/\.3mf$/i.test(file.name) || (magic[0] === 0x50 && magic[1] === 0x4b)) {     // 3MF = ZIP („PK“)
     const f = await unzipEntries(await file.arrayBuffer(), (n) => /slice_info\.config$/i.test(n) || /plate_1\.gcode$/i.test(n) || (/\.gcode$/i.test(n)));
     const g = Object.keys(f).find((n) => /\.gcode$/i.test(n)); if (g) r = parseGcodeText(f[g].slice(0, 300000) + "\n" + f[g].slice(-600000));
     const info = Object.keys(f).find((n) => /slice_info\.config$/i.test(n));
