@@ -129,6 +129,9 @@ input[type=color]{height:46px;padding:4px!important}
 .inv th:nth-child(n+2),.inv td:nth-child(n+2){text-align:right;white-space:nowrap}.inv tfoot td{font-weight:700;font-size:17px;border:0}.inv .paid{color:#15803d;font-weight:600}
 .ost{display:inline-block;font-size:11px;font-weight:650;padding:1px 7px;border-radius:99px;background:var(--bg);border:1px solid var(--line)}
 @media print{#app,#login,nav,.sheet,.sheet-bg,#toast,#printArea .pbar{display:none!important}#printArea{position:static;overflow:visible}body{background:#fff}.inv{padding:0}}
+.pick{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:flex-end}
+.pickc .btn{display:block;width:100%}.pickc>b{display:block;font-size:17px}
+.pickc{background:var(--card);width:100%;max-height:80vh;overflow:auto;padding:16px 16px calc(16px + env(safe-area-inset-bottom));border-radius:20px 20px 0 0}
 </style>
 </head>
 <body>
@@ -178,7 +181,7 @@ input[type=color]{height:46px;padding:4px!important}
     </section>
 
     <section class="view" id="v-auftr">
-      <div class="card"><div style="display:flex;align-items:center"><h2 style="margin:0">Aufträge</h2><button class="btn pri mini" style="margin-left:auto" id="oAdd">+ Auftrag</button></div>
+      <div class="card"><div style="display:flex;align-items:center"><h2 style="margin:0">Aufträge</h2><button class="btn mini" style="margin-left:auto" id="oOffer">+ Angebot</button><button class="btn pri mini" style="margin-left:6px" id="oAdd">+ Auftrag</button></div>
         <div class="m" id="oSum" style="margin-top:4px"></div>
         <label class="check" style="margin-top:8px;font-size:14px"><input type="checkbox" id="oDone"> Abgeholte zeigen</label>
         <div id="orders"></div></div>

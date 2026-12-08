@@ -77,7 +77,49 @@ public class MainActivity extends Activity {
     }
 
     /** Für die Web-App: Rechnung über den Android-Druckdialog drucken oder als PDF speichern. */
+    private WebView loader;
+
+    /** JS, das in der Modellseite läuft: eingebettete Seitendaten (MakerWorld) bzw. Titel + Text zurückgeben. */
+    private static final String EXTRACT =
+        "(function(){var n=document.getElementById('__NEXT_DATA__');" +
+        "var t=(document.querySelector('meta[property=\"og:title\"]')||{}).content||document.title||'';" +
+        "return JSON.stringify({next:n?n.textContent:null,title:t,text:(document.body?document.body.innerText:'').slice(0,20000)});})()";
+
+    private void deliver(String json) {
+        web.evaluateJavascript("window.__fmModel && window.__fmModel(" + json + ")", null);
+        if (loader != null) { loader.destroy(); loader = null; }
+    }
+
     public class Bridge {
+        /** Modellseite unsichtbar laden (wie ein normaler Browser) und Druckdaten an die App geben. */
+        @JavascriptInterface
+        public void loadModel(final String url) {
+            runOnUiThread(() -> {
+                if (loader != null) { loader.destroy(); }
+                loader = new WebView(MainActivity.this);
+                loader.getSettings().setJavaScriptEnabled(true);
+                loader.getSettings().setDomStorageEnabled(true);
+                final int[] tries = {0};
+                final Runnable[] poll = new Runnable[1];
+                poll[0] = () -> {
+                    if (loader == null) return;
+                    loader.evaluateJavascript(EXTRACT, value -> {
+                        if (loader == null) return;
+                        boolean has = value != null && value.contains("\\\"next\\\":\\\"");
+                        if (has || ++tries[0] >= 7) deliver(value == null ? "null" : value);
+                        else loader.postDelayed(poll[0], 2000);
+                    });
+                };
+                loader.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView v, String u) {
+                        if (tries[0] == 0) v.postDelayed(poll[0], 1500);
+                    }
+                });
+                loader.loadUrl(url);
+            });
+        }
+
         /** Version der installierten APK (für die Versionsanzeige in der App). */
         @JavascriptInterface
         public String version() {

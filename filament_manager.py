@@ -37,7 +37,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.22"
+APP_VERSION = "4.23"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -96,7 +96,7 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
                  ("Riemenspannung prüfen", 300), ("Düse wechseln", 800), ("Schrauben nachziehen", 400)]
 
 GITHUB_REPO = "3dbananen24-max/filament-manager"
-ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"]
+ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
     "4.21": ["Druckkosten jetzt mit Maschinenzeit: Material + Strom + Verschleiß (Kaufpreis ÷ Nutzungsdauer, Einstellungen → Kosten)",
              "Spülabfall bei Farbwechseln mit der ACE Pro wird mitgezählt, Projekte bündeln mehrere Drucke, Fotos im Verlauf",
@@ -868,6 +868,70 @@ def next_invoice_no(orders, counter=1, year=None):
     return f"{year}-{max([int(counter or 1)] + [u + 1 for u in used]):03d}"
 
 
+def next_offer_no(orders, year=None):
+    """Nächste Angebotsnummer A-JJJJ-NNN."""
+    year = year or date.today().year
+    used = [int(m.group(1)) for o in orders
+            for m in [re.fullmatch(rf"A-{year}-(\d+)", str(o.get("offer_no", "")))] if m]
+    return f"A-{year}-{max([1] + [u + 1 for u in used]):03d}"
+
+
+def model_info_from_html(html):
+    """Druckprofile aus einer Modellseite (MakerWorld: eingebettete Seitendaten) lesen.
+    Ergebnis: {"title": …, "profiles": [{"name", "hours", "grams", "plates"}]} oder None."""
+    import html as _html
+    title, profiles = "", []
+    m = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(1))
+        except ValueError:
+            data = None
+        found = []
+
+        def walk(x, depth=0):
+            if depth > 12 or found:
+                return
+            if isinstance(x, dict):
+                inst = x.get("instances")
+                if isinstance(inst, list) and any(isinstance(i, dict) and "prediction" in i for i in inst):
+                    found.append(x)
+                    return
+                for v in x.values():
+                    walk(v, depth + 1)
+            elif isinstance(x, list):
+                for v in x[:200]:
+                    walk(v, depth + 1)
+        walk(data)
+        if found:
+            design = found[0]
+            title = str(design.get("title") or "")
+            for i in design["instances"]:
+                if not isinstance(i, dict):
+                    continue
+                g = float(i.get("weight") or 0)
+                if not g:
+                    g = sum(float(f.get("usedG") or f.get("used_g") or 0) for f in (i.get("instanceFilaments") or []) if isinstance(f, dict))
+                plates = i.get("plates")
+                profiles.append({"name": str(i.get("title") or "Profil"), "hours": float(i.get("prediction") or 0) / 3600,
+                                 "grams": round(g, 1), "plates": len(plates) if isinstance(plates, list) else 0})
+    if not title:
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', html, re.I)
+        title = m.group(1) if m else ""
+    title = _html.unescape(title).strip()
+    if not profiles and not title:
+        return None
+    return {"title": title, "profiles": [p for p in profiles if p["hours"] or p["grams"]]}
+
+
+def fetch_model_info(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                                             "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                                               "Accept-Language": "de-DE,de;q=0.9,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return model_info_from_html(r.read(3_000_000).decode("utf-8", "ignore"))
+
+
 def order_needs(store):
     """{order_uid: (reicht?, fehlende Gramm)} – offene Aufträge der Reihe nach von der Spule abziehen."""
     left = {s["uid"]: s.get("remaining_g", 0) for s in store.spools}
@@ -904,7 +968,7 @@ def customers(store):
     for o in store.orders:
         n = (o.get("customer") or "").strip() or "(ohne Name)"
         x = c.setdefault(n, [0, 0.0, 0.0, []])
-        total = order_total(o)
+        total = 0 if o.get("status") == "Angebot" else order_total(o)     # Angebote zählen noch nicht
         x[0] += 1
         x[1] += total
         if not o.get("paid"):
@@ -1084,12 +1148,12 @@ def parse_slicer_file(path):
             info = next((n for n in names if n.lower().endswith("slice_info.config")), None)
             if info:
                 x = z.read(info).decode("utf-8", "ignore")
-                m = re.search(r'key="weight"\s+value="([\d.]+)"', x)
-                if m and float(m.group(1)) > 0:
-                    r.setdefault("grams", float(m.group(1)))
-                m = re.search(r'key="prediction"\s+value="(\d+)"', x)
-                if m:
-                    r.setdefault("hours", int(m.group(1)) / 3600)
+                w = sum(float(v) for v in re.findall(r'key="weight"\s+value="([\d.]+)"', x))   # alle Platten
+                if w > 0:
+                    r.setdefault("grams", w)
+                pr = sum(int(v) for v in re.findall(r'key="prediction"\s+value="(\d+)"', x))
+                if pr:
+                    r.setdefault("hours", pr / 3600)
                 m = re.search(r'<filament[^>]*type="([^"]+)"', x)
                 if m:
                     r.setdefault("material", m.group(1))
@@ -1409,8 +1473,9 @@ def by_usage(values, store, group):
 
 # ----------------------------------------------------------------- Dialoge
 
-def invoice_html(st, o, spool):
-    """Einfache Rechnung als HTML – im Browser drucken oder als PDF speichern."""
+def invoice_html(st, o, spool, kind="Rechnung"):
+    """Einfache Rechnung (oder Angebot) als HTML – im Browser drucken oder als PDF speichern."""
+    offer = kind == "Angebot"
     lines = order_lines(o)
     desc = html_esc(lines[0][0])
     if spool:
@@ -1420,18 +1485,25 @@ def invoice_html(st, o, spool):
     tax = ("<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>" if st.get("inv_small_business") else "")
     paid = (f"<p class='paid'>Bezahlt am {html_esc(o.get('paid_date', ''))} – vielen Dank!</p>" if o.get("paid") else
             "<p>Bitte überweise den Betrag innerhalb von 14 Tagen.</p>")
+    if offer:
+        paid = "<p>Dieses Angebot gilt 14 Tage. Ich freue mich auf deine Zusage!</p>"
+        if o.get("hours"):
+            paid = f"<p class='muted'>Geschätzte Druckzeit: {fmt_h(o['hours'] * max(o.get('qty', 1), 1))}</p>" + paid
+    if o.get("link"):
+        paid = f"<p class='muted'>Modell: {html_esc(o['link'])}</p>" + paid
+    no = o.get("offer_no" if offer else "invoice_no", "")
     rows = "".join(f"<tr><td>{desc if i == 0 else html_esc(n)}</td><td>{q}</td><td>{fmt_eur(p)}</td><td>{fmt_eur(q * p)}</td></tr>"
                    for i, (n, q, p) in enumerate(lines))
     if o.get("shipping"):
         rows += f"<tr><td>Versand</td><td></td><td></td><td>{fmt_eur(float(o['shipping']))}</td></tr>"
     if o.get("discount"):
         rows += f"<tr><td>Rabatt</td><td></td><td></td><td>−{fmt_eur(float(o['discount']))}</td></tr>"
-    d = o.get("invoice_date", today())
+    d = o.get("offer_date" if offer else "invoice_date", today())
     try:
         d = date.fromisoformat(d).strftime("%d.%m.%Y")
     except ValueError:
         pass
-    return f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Rechnung {html_esc(o['invoice_no'])}</title>
+    return f"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>{kind} {html_esc(no)}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;color:#1d2128;max-width:720px;margin:40px auto;padding:0 24px}}
 h1{{font-size:28px;margin:32px 0 4px}}.top{{display:flex;justify-content:space-between}}.muted{{color:#6b7280}}
 table{{width:100%;border-collapse:collapse;margin:28px 0}}th,td{{padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:left}}
@@ -1439,7 +1511,7 @@ th:nth-child(n+2),td:nth-child(n+2){{text-align:right}}tfoot td{{font-weight:700
 .paid{{color:#15803d;font-weight:600}}@media print{{body{{margin:0}}}}</style></head><body>
 <div class="top"><div>{sender}<br><span class="muted">{contact}</span></div><div class="muted">🦆 druck.ente</div></div>
 <p style="margin-top:36px">An:<br><b>{html_esc(o.get('customer', ''))}</b></p>
-<h1>Rechnung</h1><div class="muted">Nr. {html_esc(o['invoice_no'])} · {d}</div>
+<h1>{kind}</h1><div class="muted">Nr. {html_esc(no)} · {d}</div>
 <table><thead><tr><th>Beschreibung</th><th>Menge</th><th>Einzelpreis</th><th>Gesamt</th></tr></thead>
 <tbody>{rows}</tbody>
 <tfoot><tr><td colspan="3">Gesamtbetrag</td><td>{fmt_eur(order_total(o))}</td></tr></tfoot></table>
@@ -1960,6 +2032,11 @@ class OrderDialog(Dialog):
         cc.set(o.get("customer", ""))
         self.e_cust = self.field("Kunde", widget=cc)
         self.e_name = self.field("Was wird gedruckt?", o.get("name", ""), 36)
+        lf = ttk.Frame(self.body)
+        self.v_link = tk.StringVar(value=o.get("link", ""))
+        ttk.Entry(lf, textvariable=self.v_link, width=26).pack(side="left")
+        ttk.Button(lf, text="Werte holen", command=self.load_link).pack(side="left", padx=(6, 0))
+        self.field("Modell-Link (z. B. MakerWorld)", widget=lf)
         self.spools = sorted([x for x in st.spools if x.get("remaining_g", 0) > 0 or x.get("uid") == o.get("spool_uid")],
                              key=lambda x: (x.get("color_name", "").lower(), x["id"]))
         self.cb = ttk.Combobox(self.body, state="readonly", width=40,
@@ -2022,6 +2099,57 @@ class OrderDialog(Dialog):
                 self.cb.current(self.spools.index(s) + 1)
         self.update_info()
 
+    def load_link(self):
+        url = self.v_link.get().strip()
+        if not re.match(r"https?://", url):
+            messagebox.showinfo(APP_NAME, "Bitte einen Link einfügen, der mit http beginnt.", parent=self)
+            return
+        self.config(cursor="watch")
+        self.update()
+        try:
+            info = fetch_model_info(url)
+        except Exception as e:
+            info, err = None, str(e)
+        else:
+            err = ""
+        finally:
+            self.config(cursor="")
+        if not info or not info["profiles"]:
+            if info and info["title"] and not self.e_name.var.get().strip():
+                self.e_name.var.set(info["title"])
+            messagebox.showinfo(APP_NAME, "Druckzeit und Gramm konnten aus dem Link nicht gelesen werden" +
+                                (f" ({err})" if err else "") + ".\n\nSo geht's sicher: Auf der Modellseite das Druckprofil als 3MF "
+                                "herunterladen und hier „Gramm & Zeit aus Slicer-Datei …“ wählen.", parent=self)
+            return
+        prof = info["profiles"]
+        p = prof[0]
+        if len(prof) > 1:
+            d = Dialog(self.app, "Druckprofil wählen")
+            lb = tk.Listbox(d.body, width=60, height=min(len(prof), 10), activestyle="none")
+            for x in prof:
+                lb.insert("end", f"{x['name']}  –  {fmt_h(x['hours'])}" + (f", {x['grams']:g} g" if x["grams"] else "") +
+                          (f", {x['plates']} Platten" if x["plates"] > 1 else ""))
+            lb.selection_set(0)
+            lb.grid(row=0, column=0, columnspan=2)
+            d.row = 1
+            d.ok = lambda: (setattr(d, "result", lb.curselection()[0] if lb.curselection() else 0), d.destroy())
+            d.buttons()
+            r = d.show()
+            self.grab_set()
+            if r is None:
+                return
+            p = prof[r]
+        if not self.e_name.var.get().strip():
+            self.e_name.var.set(info["title"] or p["name"])
+        if p["grams"]:
+            self.e_g.var.set(f"{p['grams']:.1f}".replace(".", ","))
+        if p["hours"]:
+            self.e_h.set_hours(p["hours"])
+        self.update_info()
+        if not p["grams"]:
+            messagebox.showinfo(APP_NAME, "Druckzeit übernommen – die Gramm stehen nicht auf der Seite. "
+                                          "Bitte selbst eintragen oder die 3MF-Datei laden.", parent=self)
+
     def calc(self):
         return sale_price(self.store.settings, self.spool(), num(self.e_g.var.get(), 0) or 0, self.e_h.hours())
 
@@ -2061,7 +2189,7 @@ class OrderDialog(Dialog):
                        "spool_uid": sp["uid"] if sp else "", "grams": num(self.e_g.var.get(), 0) or 0,
                        "hours": self.e_h.hours(), "qty": max(int(num(self.e_qty.var.get(), 1) or 1), 1),
                        "price": num(self.v_price.get(), 0) or 0, "status": self.c_status.get(),
-                       "paid": self.v_paid.get(), "note": self.e_note.var.get().strip()}
+                       "paid": self.v_paid.get(), "note": self.e_note.var.get().strip(), "link": self.v_link.get().strip()}
         self.destroy()
 
 
@@ -3197,7 +3325,8 @@ class App(tk.Tk):
         ttk.Button(bt, text="Bearbeiten", command=self.order_edit).pack(side="left", padx=6)
         ttk.Button(bt, text="Nächster Schritt ▸", command=self.order_next).pack(side="left")
         ttk.Button(bt, text="Bezahlt ⇄", command=self.order_paid).pack(side="left", padx=6)
-        ttk.Button(bt, text="Rechnung …", command=self.order_invoice).pack(side="left")
+        ttk.Button(bt, text="Angebot …", command=self.order_offer).pack(side="left")
+        ttk.Button(bt, text="Rechnung …", command=self.order_invoice).pack(side="left", padx=(6, 0))
         ttk.Button(bt, text="Löschen", command=self.order_del).pack(side="left", padx=6)
         self.v_show_done = tk.BooleanVar(value=False)
         ttk.Checkbutton(bt, text="Abgeholte zeigen", variable=self.v_show_done, command=self.refresh_orders).pack(side="right")
@@ -3298,6 +3427,7 @@ class App(tk.Tk):
         m.add_command(label="Bearbeiten", command=self.order_edit)
         m.add_command(label="Nächster Schritt ▸", command=self.order_next)
         m.add_command(label="Bezahlt ⇄", command=self.order_paid)
+        m.add_command(label="Angebot erstellen …", command=self.order_offer)
         m.add_command(label="Rechnung erstellen …", command=self.order_invoice)
         m.add_separator()
         m.add_command(label="Löschen", command=self.order_del)
@@ -3309,6 +3439,25 @@ class App(tk.Tk):
         if c:
             items = ", ".join(x for x in c[4] if x) or "–"
             self.lbl_cust.config(text=f"{c[0]} hat bisher bestellt: {items}")
+
+    def order_offer(self):
+        o = self.order_sel()
+        if not o:
+            return
+        if not order_total(o):
+            messagebox.showinfo(APP_NAME, "Bitte im Auftrag zuerst einen Preis eintragen (oder „Preis vorschlagen“).")
+            return
+        if not o.get("offer_no"):
+            o["offer_no"] = next_offer_no(self.store.orders)
+            o["offer_date"] = today()
+            self.persist()
+        folder = os.path.join(data_dir(), "Angebote")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"Angebot {o['offer_no']}.html")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(invoice_html(self.store.settings, o, self.store.by_uid(o.get("spool_uid")), "Angebot"))
+        webbrowser.open("file:///" + path.replace("\\", "/"))
+        self.set_status(f"Angebot {o['offer_no']} erstellt – sagt der Kunde zu, mit „Nächster Schritt ▸“ zum Auftrag machen.")
 
     def order_invoice(self):
         o = self.order_sel()
@@ -3362,7 +3511,7 @@ class App(tk.Tk):
         for n, cnt, total, unpaid, _ in customers(st):
             self.ctv.insert("", "end", iid=n, values=(n, cnt, fmt_eur(total), fmt_eur(unpaid) if unpaid else "–"))
         running = [o for o in st.orders if o.get("status") != "Abgeholt"]
-        unpaid = sum(order_total(o) for o in st.orders if not o.get("paid"))
+        unpaid = sum(order_total(o) for o in st.orders if not o.get("paid") and o.get("status") != "Angebot")
         txt = f"{len(running)} laufende Aufträge" if st.orders else "Noch keine Aufträge – leg mit „+ Neuer Auftrag“ los"
         if unpaid:
             txt += f" · {fmt_eur(unpaid)} noch nicht bezahlt"

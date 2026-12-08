@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.22";
+const APP_VERSION = "4.23";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -934,7 +934,8 @@ window.addEventListener("online", () => sync());
 setInterval(() => { if (document.visibilityState === "visible") sync(); }, 20000);
 
 // ------------------------------------------------------------------ Aufträge, Kunden, Rechnungen (wie PC)
-const ORDER_STATUS = ["Offen", "Druckt", "Fertig", "Abgeholt"];
+const ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"];
+const isOffer = (o) => o.status === "Angebot";
 const INV_DEF = { name: "", address: "", contact: "", small: false, profit: 30, hourly: 0.5 };
 const inv = () => Object.assign({}, INV_DEF, doc.inv || {});
 const qtyOf = (o) => Math.max(o.qty || 1, 1);
@@ -961,7 +962,7 @@ function orderNeeds() {
 function customers() {
   const c = {};
   for (const o of doc.orders || []) {
-    const n = (o.customer || "").trim() || "(ohne Name)", x = (c[n] ||= { n: 0, sum: 0, open: 0, items: [] }), t = orderTotal(o);
+    const n = (o.customer || "").trim() || "(ohne Name)", x = (c[n] ||= { n: 0, sum: 0, open: 0, items: [] }), t = isOffer(o) ? 0 : orderTotal(o);
     x.n++; x.sum += t; if (!o.paid) x.open += t; if (o.name) x.items.push(o.name);
   }
   return Object.entries(c).sort((a, b) => a[0].localeCompare(b[0], "de", { sensitivity: "base" }));
@@ -983,11 +984,11 @@ function renderOrders() {
     else if (o.booked) chk = `<span class="good">✓ gebucht</span>`;
     return `<div class="row" data-oid="${esc(o.uid)}"${o.status === "Abgeholt" ? ' style="opacity:.6"' : ""}><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
       <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
-      <div class="x">${orderTotal(o) ? `<b>${fmtEur(orderTotal(o))}</b><br>` : ""}<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
+      <div class="x">${orderTotal(o) ? `<b>${fmtEur(orderTotal(o))}</b><br>` : ""}${isOffer(o) ? `<small class="m">${o.offer_no ? esc(o.offer_no) : "Angebot"}</small>` : `<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>`}${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
   }).join("") : `<div class="m" style="margin-top:8px">${(doc.orders || []).length ? "Alle Aufträge sind abgeholt." : "Noch keine Aufträge. Mit „+ Auftrag“ eintragen, wer was bestellt hat – daraus wird mit einem Tipp die Rechnung."}</div>`;
-  const run = (doc.orders || []).filter((o) => o.status !== "Abgeholt").length;
-  const unpaid = (doc.orders || []).filter((o) => !o.paid).reduce((a, o) => a + orderTotal(o), 0);
-  $("#oSum").textContent = `${run} laufende Aufträge` + (unpaid ? ` · ${fmtEur(unpaid)} noch nicht bezahlt` : "");
+  const run = (doc.orders || []).filter((o) => !["Abgeholt", "Angebot"].includes(o.status)).length, offers = (doc.orders || []).filter(isOffer).length;
+  const unpaid = (doc.orders || []).filter((o) => !o.paid && !isOffer(o)).reduce((a, o) => a + orderTotal(o), 0);
+  $("#oSum").textContent = `${run} laufende Aufträge` + (offers ? ` · ${offers} Angebot${offers > 1 ? "e" : ""} offen` : "") + (unpaid ? ` · ${fmtEur(unpaid)} noch nicht bezahlt` : "");
   $("#oDone").checked = !!ui.showDone;
   const cs = customers();
   $("#custs").innerHTML = cs.length ? cs.map(([n, c]) => `<div class="row"><div><b>${esc(n)}</b><br><small class="m">${c.n} Auftrag${c.n > 1 ? "e" : ""}: ${esc(c.items.join(", ") || "–")}</small></div><div class="x">${fmtEur(c.sum)}${c.open ? `<br><small class="bad">offen ${fmtEur(c.open)}</small>` : ""}</div></div>`).join("")
@@ -996,8 +997,8 @@ function renderOrders() {
   $("#iName").value = i.name; $("#iAddr").value = i.address; $("#iCont").value = i.contact; $("#iSmall").checked = !!i.small;
   $("#iProfit").value = String(i.profit).replace(".", ","); $("#iHourly").value = String(i.hourly).replace(".", ",");
 }
-function orderSheet(o) {
-  const isNew = !o, cur = o || { customer: "", name: "", spool_uid: "", grams: 0, hours: 0, qty: 1, price: 0, status: "Offen", paid: false, note: "" };
+function orderSheet(o, preset = {}) {
+  const isNew = !o, cur = o || { customer: "", name: "", spool_uid: "", grams: 0, hours: 0, qty: 1, price: 0, status: "Offen", paid: false, note: "", link: "", ...preset };
   const avail = doc.spools.filter((s) => s.remaining_g > 0 || s.uid === cur.spool_uid);
   const names = customers().map(([n]) => n).filter((n) => n !== "(ohne Name)");
   const m = Math.round((cur.hours || 0) * 60);
@@ -1008,11 +1009,23 @@ function orderSheet(o) {
       lab: `${(h.date || "").slice(8, 10)}.${(h.date || "").slice(5, 7)}. ${h.name} · ${fmtG(h.grams)}${h.hours ? " · " + fmtH(h.hours) : ""}` })),
   ];
   let fromHist = null;
-  openSheet(`<h3>${isNew ? "Neuer Auftrag" : "Auftrag"}</h3>
+  const fillFrom = (r, src) => {
+    if (r.name && !$("#oN").value.trim()) $("#oN").value = r.name;
+    if (r.grams) $("#oG").value = nf(Math.round(r.grams * 10) / 10);
+    if (r.hours) { const mm = Math.round(r.hours * 60); $("#oH").value = Math.floor(mm / 60); $("#oM").value = mm % 60; }
+    if (!num($("#oP").value)) { const v = vals(); if (v.g || v.h) $("#oP").value = salePrice(v.s, v.g, v.h).price.toFixed(2).replace(".", ","); }
+    $("#oLinfo").innerHTML = `<span class="good">✓ ${esc(src)}:</span> ${r.hours ? fmtH(r.hours) : "Zeit ?"} · ${r.grams ? fmtG(r.grams) : "Gramm ?"}` + (r.grams ? "" : " – Gramm bitte selbst eintragen");
+    upd();
+  };
+  openSheet(`<h3>${isNew ? (cur.status === "Angebot" ? "Neues Angebot" : "Neuer Auftrag") : (cur.status === "Angebot" ? "Angebot" : "Auftrag")}</h3>
     <label class="f">Kunde<input id="oC" list="oCl" value="${esc(cur.customer)}" placeholder="Name"></label><datalist id="oCl">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
     <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🖨️ Aus Gedrucktem übernehmen</b>
       ${srcList.length ? `<select id="oFrom" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px"><option value="">Druck auswählen – füllt alles aus</option>${srcList.map((x, i) => `<option value="${i}">${esc(x.lab)}</option>`).join("")}</select>`
         : `<div class="m" style="margin-top:4px">Noch keine Drucke im Verlauf. Sobald du einen Druck buchst (am PC oder hier), kannst du ihn hier auswählen.</div>`}</div>
+    <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🔗 Modell-Link oder Datei</b>
+      <input id="oL" type="url" inputmode="url" value="${esc(cur.link || "")}" placeholder="Link einfügen, z. B. makerworld.com/…" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px">
+      <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">3MF / G-Code<input type="file" id="oFile" accept=".3mf,.gcode,.gco,.g" hidden></label></div>
+      <div class="m" id="oLinfo" style="margin-top:4px;font-size:13px">Füllt Druckzeit und Gramm automatisch aus.</div></div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
     <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
@@ -1026,7 +1039,9 @@ function orderSheet(o) {
     <label class="f">Notiz<input id="oNo" value="${esc(cur.note || "")}"></label>
     <div class="info" id="oI"></div>
     <div class="acts">${isNew ? `<button class="btn" data-a="x">Abbrechen</button>` : `<button class="btn del" data-a="del">Löschen</button>`}<button class="btn pri" data-a="ok">Speichern</button>
-    ${isNew ? "" : `<button class="btn wide" data-a="inv">🧾 Rechnung ${cur.invoice_no ? "ansehen (" + esc(cur.invoice_no) + ")" : "erstellen"}</button>`}</div>`);
+    <button class="btn wide" data-a="offer">📄 Angebot ${cur.offer_no ? "ansehen (" + esc(cur.offer_no) + ")" : "erstellen"}</button>
+    ${cur.status === "Angebot" && !isNew ? `<button class="btn wide" data-a="yes" style="background:#15803d;color:#fff">✓ Zugesagt – zum Auftrag machen</button>` : ""}
+    ${isNew || cur.status === "Angebot" ? "" : `<button class="btn wide" data-a="inv">🧾 Rechnung ${cur.invoice_no ? "ansehen (" + esc(cur.invoice_no) + ")" : "erstellen"}</button>`}</div>`);
   const xRow = (x = {}) => `<div class="xrow" style="display:grid;grid-template-columns:1fr 52px 74px 34px;gap:6px;margin-top:6px">
       <input class="xn" placeholder="Was?" value="${esc(x.name || "")}"><input class="xq" inputmode="numeric" placeholder="Stk." value="${x.qty || 1}">
       <input class="xp" inputmode="decimal" placeholder="€/Stk." value="${nf(x.price)}"><button class="btn" type="button" data-xdel style="padding:0">✕</button></div>`;
@@ -1053,6 +1068,27 @@ function orderSheet(o) {
   $("#oX").addEventListener("click", (e) => { const d = e.target.closest("[data-xdel]"); if (d) { d.closest(".xrow").remove(); upd(); } });
   $("#oX").addEventListener("input", upd);
   ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP", "#oShip", "#oDisc"].forEach((k) => $(k).addEventListener("input", upd)); upd();
+  $("#oLget").addEventListener("click", async () => {
+    const url = $("#oL").value.trim();
+    if (!/^https?:\/\//i.test(url)) return toast("Bitte erst einen Link einfügen");
+    $("#oLinfo").textContent = "Lade Modellseite … (kann ein paar Sekunden dauern)";
+    const info = await fetchModel(url);
+    if (info === "noapp") { $("#oLinfo").innerHTML = "Link-Auslesen geht in der <b>Android-App</b> (neue APK). Im Browser: auf der Modellseite das Druckprofil als <b>3MF</b> laden und hier „3MF / G-Code“ wählen."; return; }
+    if (!info || !info.profiles.length) {
+      if (info && info.title && !$("#oN").value.trim()) $("#oN").value = info.title;
+      const h = info && info.text ? (info.text.match(/(\d+(?:[.,]\d+)?)\s*h\b/) || [])[1] : null;
+      if (h) return fillFrom({ hours: +h.replace(",", ".") }, "Druckzeit von der Seite");
+      $("#oLinfo").innerHTML = `<span class="bad">Konnte keine Druckdaten lesen.</span> Druckprofil als 3MF herunterladen und „3MF / G-Code“ wählen.`; return;
+    }
+    const p = await pickProfile(info); if (!p) { $("#oLinfo").textContent = "Abgebrochen."; return; }
+    fillFrom({ name: info.title || p.name, hours: p.hours, grams: p.grams }, p.name);
+  });
+  $("#oFile").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    $("#oLinfo").textContent = "Lese Datei …";
+    try { fillFrom(await parseSlicerFile(f), f.name); } catch (err) { $("#oLinfo").innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+    e.target.value = "";
+  });
   if ($("#oFrom")) $("#oFrom").addEventListener("change", (e) => {
     const x = srcList[+e.target.value]; if (!x || e.target.value === "") return;
     $("#oN").value = x.name || ""; $("#oG").value = nf(x.grams);
@@ -1069,7 +1105,7 @@ function orderSheet(o) {
     const t = o || { uid: newUid(), t: nowMs(), created: today() }, old = o ? o.status : null;
     Object.assign(t, { customer: $("#oC").value.trim(), name: $("#oN").value.trim(), spool_uid: s ? s.uid : "", grams: g, hours: h, qty: q,
       price: p, status: $("#oSt").value, note: $("#oNo").value.trim(), extras: extras(),
-      shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0) });
+      shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0), link: $("#oL").value.trim() });
     if (fromHist) { t.booked = true; t.history_uid = fromHist; }
     const paid = $("#oPd").checked;
     if (paid && !t.paid) t.paid_date = today();
@@ -1085,7 +1121,9 @@ function orderSheet(o) {
     const [t, old] = r;
     closeSheet(); commit();
     if (a === "inv") return invoiceOpen(t);
-    toast(isNew ? "Auftrag angelegt" : "Gespeichert");
+    if (a === "offer") return invoiceOpen(t, "Angebot");
+    if (a === "yes") { t.status = "Offen"; commit(); toast("Zugesagt – jetzt ein Auftrag 👍"); return orderSheet(t); }
+    toast(isNew ? (t.status === "Angebot" ? "Angebot angelegt" : "Auftrag angelegt") : "Gespeichert");
     if (old !== "Fertig" && t.status === "Fertig") orderFinished(t);
   };
 }
@@ -1096,33 +1134,44 @@ function orderFinished(o) {
   o.booked = true; commit();
   useSheet(s, { info: { name: `${o.name} für ${o.customer}`.trim(), grams: o.grams * qtyOf(o), hours: (o.hours || 0) * qtyOf(o) } });
 }
-function invoiceHtml(o) {
-  const i = inv(), s = byUid(o.spool_uid);
+const docOf = (o, kind) => kind === "Angebot" ? { kind, no: o.offer_no, date: o.offer_date } : { kind: "Rechnung", no: o.invoice_no, date: o.invoice_date };
+const dmy = (d) => (/^\d{4}-\d\d-\d\d$/.test(d || "") ? d.split("-").reverse().join(".") : d || "");
+function nextOfferNo() {
+  const y = new Date().getFullYear(), re = new RegExp(`^A-${y}-(\\d+)$`);
+  const used = (doc.orders || []).map((o) => (String(o.offer_no || "").match(re) || [])[1]).filter(Boolean).map(Number);
+  return `A-${y}-${String(Math.max(1, ...used.map((u) => u + 1))).padStart(3, "0")}`;
+}
+function docFoot(o, k) {         // Schlusszeilen (Text) für Rechnung bzw. Angebot
+  if (k.kind === "Angebot") return [o.link ? `Modell: ${o.link}` : "", o.hours ? `Geschätzte Druckzeit: ${fmtH(o.hours * qtyOf(o))}` : "", "Dieses Angebot gilt 14 Tage. Ich freue mich auf deine Zusage!"].filter(Boolean);
+  return [o.paid ? `Bezahlt${o.paid_date ? " am " + dmy(o.paid_date) : ""} – vielen Dank!` : "Bitte überweise den Betrag innerhalb von 14 Tagen."];
+}
+function invoiceHtml(o, kind) {
+  const k = docOf(o, kind), i = inv(), s = byUid(o.spool_uid);
   let desc = esc(o.name || "3D-Druck");
   if (s) desc += `<br><small class="mu">${esc(s.material || "")} · ${esc(s.color_name || "")}</small>`;
   if (o.note) desc += `<br><small class="mu">${esc(o.note)}</small>`;
   const sender = [i.name, ...String(i.address || "").split(",")].map((x) => x.trim()).filter(Boolean).map(esc).join("<br>");
-  const d = /^\d{4}-\d\d-\d\d$/.test(o.invoice_date || "") ? o.invoice_date.split("-").reverse().join(".") : esc(o.invoice_date || "");
-  const pd = /^\d{4}-\d\d-\d\d$/.test(o.paid_date || "") ? o.paid_date.split("-").reverse().join(".") : esc(o.paid_date || "");
   return `<div class="inv"><div class="top"><div>${sender || '<span class="mu">(Absender in „Mehr → Rechnungen“ eintragen)</span>'}<br><span class="mu">${esc(i.contact)}</span></div><div class="mu">🦆 druck.ente</div></div>
     <p style="margin-top:32px">An:<br><b>${esc(o.customer || "")}</b></p>
-    <h1>Rechnung</h1><div class="mu">Nr. ${esc(o.invoice_no)} · ${d}</div>
+    <h1>${k.kind}</h1><div class="mu">Nr. ${esc(k.no)} · ${esc(dmy(k.date))}</div>
     <table><thead><tr><th>Beschreibung</th><th>Menge</th><th>Einzelpreis</th><th>Gesamt</th></tr></thead>
     <tbody>${orderLines(o).map(([n, lq, lp], k) => `<tr><td>${k ? esc(n) : desc}</td><td>${lq}</td><td>${fmtEur(lp)}</td><td>${fmtEur(lq * lp)}</td></tr>`).join("")}
     ${+o.shipping ? `<tr><td>Versand</td><td></td><td></td><td>${fmtEur(+o.shipping)}</td></tr>` : ""}${+o.discount ? `<tr><td>Rabatt</td><td></td><td></td><td>−${fmtEur(+o.discount)}</td></tr>` : ""}</tbody>
     <tfoot><tr><td colspan="3">Gesamtbetrag</td><td>${fmtEur(orderTotal(o))}</td></tr></tfoot></table>
     ${i.small ? "<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>" : ""}
-    ${o.paid ? `<p class="paid">Bezahlt${pd ? " am " + pd : ""} – vielen Dank!</p>` : "<p>Bitte überweise den Betrag innerhalb von 14 Tagen.</p>"}</div>`;
+    ${docFoot(o, k).map((t) => `<p${o.paid && k.kind === "Rechnung" ? ' class="paid"' : ""}>${esc(t)}</p>`).join("")}</div>`;
 }
-function invoiceOpen(o) {
+function invoiceOpen(o, kind = "Rechnung") {
   if (!orderTotal(o)) return toast("Bitte erst einen Preis eintragen");
-  if (!o.invoice_no) {
+  if (kind === "Angebot") { if (!o.offer_no) { o.offer_no = nextOfferNo(); o.offer_date = today(); commit(); } }
+  else if (!o.invoice_no) {
     if (!inv().name && !confirm("Unter „Mehr → Rechnungen“ ist noch kein Absender eingetragen.\nTrotzdem eine Rechnung erstellen?")) return;
     o.invoice_no = nextInvoiceNo(); o.invoice_date = today(); commit();
   }
-  ui.invOrder = o;
-  $("#pDoc").innerHTML = invoiceHtml(o);
-  document.title = `Rechnung ${o.invoice_no}`;
+  ui.invOrder = o; ui.invKind = kind;
+  const k = docOf(o, kind);
+  $("#pDoc").innerHTML = invoiceHtml(o, kind);
+  document.title = `${k.kind} ${k.no}`;
   $("#printArea").hidden = false;
 }
 $("#pClose").addEventListener("click", () => { $("#printArea").hidden = true; document.title = "Filament-Manager"; });
@@ -1138,8 +1187,8 @@ function loadJsPdf() {
     sc.onload = () => ok(window.jspdf); sc.onerror = () => bad(new Error("PDF-Baustein konnte nicht geladen werden")); document.head.appendChild(sc); });
 }
 const pdfTxt = (t) => String(t ?? "").replace(/[−–]/g, "-").replace(/[^\x20-\xFF€\n]/g, "");
-async function invoicePdf(o) {
-  const { jsPDF } = await loadJsPdf(), d = new jsPDF({ unit: "mm", format: "a4" }), i = inv(), s = byUid(o.spool_uid);
+async function invoicePdf(o, kind) {
+  const k = docOf(o, kind), { jsPDF } = await loadJsPdf(), d = new jsPDF({ unit: "mm", format: "a4" }), i = inv(), s = byUid(o.spool_uid);
   const eur = (v) => pdfTxt(fmtEur(v).replace(/\u00a0/g, " ")), L = 20, R = 190;
   d.setFont("helvetica", "normal"); d.setFontSize(10.5); d.setTextColor(29, 33, 40);
   let y = 22;
@@ -1147,9 +1196,8 @@ async function invoicePdf(o) {
   if (i.contact) { d.setTextColor(107, 114, 128); d.text(pdfTxt(i.contact), L, y); y += 5; }
   d.setTextColor(107, 114, 128); d.text("druck.ente", R, 22, { align: "right" });
   y = Math.max(y, 40) + 12; d.setTextColor(29, 33, 40); d.text("An:", L, y); d.setFont("helvetica", "bold"); d.text(pdfTxt(o.customer || ""), L, y + 5);
-  y += 22; d.setFontSize(22); d.text("Rechnung", L, y);
-  const dt = /^\d{4}-\d\d-\d\d$/.test(o.invoice_date || "") ? o.invoice_date.split("-").reverse().join(".") : o.invoice_date || "";
-  d.setFont("helvetica", "normal"); d.setFontSize(10.5); d.setTextColor(107, 114, 128); d.text(pdfTxt(`Nr. ${o.invoice_no} · ${dt}`), L, y + 7);
+  y += 22; d.setFontSize(22); d.text(k.kind, L, y);
+  d.setFont("helvetica", "normal"); d.setFontSize(10.5); d.setTextColor(107, 114, 128); d.text(pdfTxt(`Nr. ${k.no} · ${dmy(k.date)}`), L, y + 7);
   y += 20; d.setTextColor(29, 33, 40); d.setFont("helvetica", "bold");
   const C = [L, 128, 158, R];
   d.text("Beschreibung", C[0], y); d.text("Menge", C[1], y, { align: "right" }); d.text("Einzelpreis", C[2], y, { align: "right" }); d.text("Gesamt", C[3], y, { align: "right" });
@@ -1167,15 +1215,16 @@ async function invoicePdf(o) {
   d.setFont("helvetica", "normal"); d.setFontSize(10.5); y += 14;
   if (o.note) { d.setTextColor(107, 114, 128); d.text(d.splitTextToSize(pdfTxt(o.note), 170), L, y); y += 10; d.setTextColor(29, 33, 40); }
   if (i.small) { d.text(pdfTxt("Gemäß § 19 UStG wird keine Umsatzsteuer berechnet."), L, y); y += 7; }
-  if (o.paid) { d.setTextColor(21, 128, 61); const pd = /^\d{4}-\d\d-\d\d$/.test(o.paid_date || "") ? o.paid_date.split("-").reverse().join(".") : ""; d.text(pdfTxt(`Bezahlt${pd ? " am " + pd : ""} - vielen Dank!`), L, y); }
-  else d.text("Bitte überweise den Betrag innerhalb von 14 Tagen.", L, y);
+  if (o.paid && k.kind === "Rechnung") d.setTextColor(21, 128, 61);
+  for (const t of docFoot(o, k)) { const w = d.splitTextToSize(pdfTxt(t), 170); d.text(w, L, y); y += w.length * 5 + 2; }
   return d;
 }
-async function invoiceShare(o) {
-  const name = `Rechnung ${o.invoice_no}${o.customer ? " " + o.customer.replace(/[^\p{L}\p{N} _-]/gu, "") : ""}.pdf`;
-  const text = `Hallo${o.customer ? " " + o.customer : ""}, hier ist deine Rechnung ${o.invoice_no} über ${fmtEur(orderTotal(o))}.` + (o.paid ? " Danke fürs Bezahlen!" : "") + " Viele Grüße" + (inv().name ? ", " + inv().name : "");
+async function invoiceShare(o, kind) {
+  const k = docOf(o, kind);
+  const name = `${k.kind} ${k.no}${o.customer ? " " + o.customer.replace(/[^\p{L}\p{N} _-]/gu, "") : ""}.pdf`;
+  const text = `Hallo${o.customer ? " " + o.customer : ""}, hier ist ${k.kind === "Angebot" ? "mein Angebot" : "deine Rechnung"} ${k.no} über ${fmtEur(orderTotal(o))}.` + (k.kind === "Angebot" ? " Sag einfach Bescheid, ob ich drucken soll!" : o.paid ? " Danke fürs Bezahlen!" : "") + " Viele Grüße" + (inv().name ? ", " + inv().name : "");
   let pdf;
-  try { pdf = await invoicePdf(o); } catch (e) { return toast(e.message); }
+  try { pdf = await invoicePdf(o, kind); } catch (e) { return toast(e.message); }
   if (window.FMAndroid && FMAndroid.sharePdf) return FMAndroid.sharePdf(pdf.output("datauristring").split(",")[1], name, text);
   const file = new File([pdf.output("blob")], name, { type: "application/pdf" });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1185,8 +1234,103 @@ async function invoiceShare(o) {
   if (window.FMAndroid) { alert("Zum Teilen als PDF bitte die Handy-App aktualisieren (neue APK). Ich öffne WhatsApp jetzt mit dem Text der Rechnung."); location.href = "https://wa.me/?text=" + encodeURIComponent(text); return; }
   pdf.save(name); toast("PDF gespeichert – jetzt in WhatsApp anhängen");
 }
-$("#pShare").addEventListener("click", () => ui.invOrder && invoiceShare(ui.invOrder));
+// ---- Modell-Werte holen: Link (MakerWorld, über die Android-App) oder Slicer-Datei (.3mf / .gcode, überall)
+function modelFromNextData(data) {
+  let found = null;
+  const walk = (x, d = 0) => {
+    if (found || d > 12 || !x || typeof x !== "object") return;
+    if (Array.isArray(x)) { for (const v of x.slice(0, 200)) walk(v, d + 1); return; }
+    if (Array.isArray(x.instances) && x.instances.some((i) => i && typeof i === "object" && "prediction" in i)) { found = x; return; }
+    for (const v of Object.values(x)) walk(v, d + 1);
+  };
+  walk(data);
+  if (!found) return null;
+  return { title: String(found.title || ""), profiles: found.instances.filter((i) => i && typeof i === "object").map((i) => {
+    let g = +i.weight || 0;
+    if (!g) g = (i.instanceFilaments || []).reduce((a, f) => a + (+(f && (f.usedG || f.used_g)) || 0), 0);
+    return { name: String(i.title || "Profil"), hours: (+i.prediction || 0) / 3600, grams: Math.round(g * 10) / 10, plates: Array.isArray(i.plates) ? i.plates.length : 0 };
+  }).filter((p) => p.hours || p.grams) };
+}
+const parseDur = (t) => [...String(t).toLowerCase().matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/g)].reduce((a, [, n, u]) => a + n * { d: 24, h: 1, m: 1 / 60, s: 1 / 3600 }[u], 0);
+const sumNums = (t) => (String(t).match(/\d+(?:\.\d+)?/g) || []).reduce((a, x) => a + +x, 0);
+function parseGcodeText(t) {          // wie parse_gcode_text am PC
+  const r = {}; let m;
+  if ((m = t.match(/;\s*(?:total\s+)?filament (?:used|weight) \[g\]\s*[=:]\s*([\d.,\s]+)/i))) r.grams = sumNums(m[1].replace(/,/g, " "));
+  else if ((m = t.match(/;\s*Plastic weight:\s*([\d.]+)\s*g/i))) r.grams = +m[1];
+  if ((m = t.match(/;\s*filament used \[mm\]\s*[=:]\s*([\d.,\s]+)/i))) r.length_mm = sumNums(m[1].replace(/,/g, " "));
+  else if ((m = t.match(/;\s*Filament used:\s*([\d.,\s]+)m/i))) r.length_mm = sumNums(m[1].replace(/,/g, " ")) * 1000;
+  for (const re of [/;\s*total estimated time\s*[:=]\s*([^;\n]+)/i, /;\s*estimated printing time \(normal mode\)\s*=\s*([^\n]+)/i, /;\s*Build time:\s*([^\n]+)/i]) {
+    if ((m = t.match(re))) { const h = parseDur(m[1].replace(/hours?/g, "h").replace(/minutes?/g, "m")); if (h) { r.hours = h; break; } }
+  }
+  if (!r.hours && (m = t.match(/;\s*(?:PRINT\.)?TIME:\s*(\d+)/))) r.hours = m[1] / 3600;
+  if ((m = t.match(/;\s*filament_type\s*=\s*([^\n;]+)/i))) r.material = m[1].trim();
+  if ((m = t.match(/;\s*filament_density\s*=\s*([\d.]+)/i)) && +m[1] > 0) r.density = +m[1];
+  if ((m = t.match(/;\s*filament_diameter\s*=\s*([\d.]+)/i))) r.diameter = +m[1];
+  return r;
+}
+async function unzipEntries(buf, want) {      // kleiner ZIP-Leser (3MF) – nur benötigte Dateien
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), out = {};
+  let e = buf.byteLength - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("Keine gültige 3MF-Datei");
+  let p = dv.getUint32(e + 16, true); const n = dv.getUint16(e + 10, true), dec = new TextDecoder();
+  for (let k = 0; k < n; k++) {
+    const meth = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nl)); p += 46 + nl + xl + cl;
+    if (!want(name)) continue;
+    const ds = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), raw = u8.subarray(ds, ds + csize);
+    if (meth === 0) out[name] = dec.decode(raw);
+    else if (meth === 8) out[name] = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+  }
+  return out;
+}
+async function parseSlicerFile(file) {
+  let r = {};
+  if (/\.3mf$/i.test(file.name)) {
+    const f = await unzipEntries(await file.arrayBuffer(), (n) => /slice_info\.config$/i.test(n) || /plate_1\.gcode$/i.test(n) || (/\.gcode$/i.test(n)));
+    const g = Object.keys(f).find((n) => /\.gcode$/i.test(n)); if (g) r = parseGcodeText(f[g].slice(0, 300000) + "\n" + f[g].slice(-600000));
+    const info = Object.keys(f).find((n) => /slice_info\.config$/i.test(n));
+    if (info) {
+      const x = f[info], w = [...x.matchAll(/key="weight"\s+value="([\d.]+)"/g)].reduce((a, m) => a + +m[1], 0), pr = [...x.matchAll(/key="prediction"\s+value="(\d+)"/g)].reduce((a, m) => a + +m[1], 0);
+      if (w > 0 && !r.grams) r.grams = w; if (pr && !r.hours) r.hours = pr / 3600;
+      const mt = x.match(/<filament[^>]*type="([^"]+)"/); if (mt && !r.material) r.material = mt[1];
+    }
+    if (!g && !info) throw new Error("Diese 3MF ist nicht gesliced (Projektdatei). Bitte das Druckprofil als gesliced 3MF / G-Code laden.");
+  } else {
+    const head = await file.slice(0, 262144).text(), tail = file.size > 786432 ? await file.slice(file.size - 524288).text() : await file.slice(262144).text();
+    r = parseGcodeText(head + "\n" + tail);
+  }
+  if (!r.grams && r.length_mm) r.grams = r.length_mm / 10 * Math.PI * ((r.diameter || 1.75) / 20) ** 2 * (r.density || 1.24);
+  if (!r.grams && !r.hours) throw new Error("In der Datei wurden keine Druckdaten gefunden.");
+  r.name = file.name.replace(/(\.gcode)?\.3mf$|\.gcode$|\.gco$|\.g$/i, "").replace(/^\d{8}-\d{6}__/, "");
+  return r;
+}
+let modelCb = null;
+window.__fmModel = (txt) => {          // Antwort der Android-App (verstecktes Laden der Modellseite)
+  const cb = modelCb; modelCb = null; if (!cb) return;
+  let res = null;
+  try { const d = JSON.parse(txt || "null"); res = d && d.next ? modelFromNextData(JSON.parse(d.next)) : null; if (d && !res) res = { title: d.title || "", profiles: [], text: d.text || "" }; } catch {}
+  cb(res);
+};
+function fetchModel(url) {
+  return new Promise((ok) => {
+    if (!(window.FMAndroid && FMAndroid.loadModel)) return ok("noapp");
+    modelCb = ok; FMAndroid.loadModel(url);
+    setTimeout(() => { if (modelCb === ok) { modelCb = null; ok(null); } }, 35000);
+  });
+}
+function pickProfile(info) {
+  return new Promise((ok) => {
+    if (info.profiles.length === 1) return ok(info.profiles[0]);
+    const box = document.createElement("div"); box.className = "pick";
+    box.innerHTML = `<div class="pickc"><b>Druckprofil wählen</b>${info.profiles.map((p, i) => `<button class="btn wide" data-p="${i}" style="margin-top:8px;text-align:left">${esc(p.name)}<br><small class="m">${p.hours ? fmtH(p.hours) : "?"}${p.grams ? " · " + fmtG(p.grams) : ""}${p.plates > 1 ? ` · ${p.plates} Platten` : ""}</small></button>`).join("")}
+      <button class="btn wide" data-p="-1" style="margin-top:10px">Abbrechen</button></div>`;
+    box.onclick = (e) => { const b = e.target.closest("[data-p]"); if (!b) return; box.remove(); ok(+b.dataset.p >= 0 ? info.profiles[+b.dataset.p] : null); };
+    document.body.appendChild(box);
+  });
+}
+$("#pShare").addEventListener("click", () => ui.invOrder && invoiceShare(ui.invOrder, ui.invKind));
 $("#oAdd").addEventListener("click", () => orderSheet(null));
+$("#oOffer").addEventListener("click", () => orderSheet(null, { status: "Angebot" }));
 $("#oDone").addEventListener("change", (e) => { ui.showDone = e.target.checked; renderOrders(); });
 $("#orders").addEventListener("click", (e) => { const r = e.target.closest("[data-oid]"); if (r) { const o = (doc.orders || []).find((x) => x.uid === r.dataset.oid); if (o) orderSheet(o); } });
 for (const [id, k, n] of [["#iName", "name"], ["#iAddr", "address"], ["#iCont", "contact"], ["#iProfit", "profit", 1], ["#iHourly", "hourly", 1]])
