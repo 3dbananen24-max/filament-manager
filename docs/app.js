@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.26";
+const APP_VERSION = "4.27";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -1029,6 +1029,7 @@ function orderSheet(o, preset = {}) {
     <div class="card" style="margin:12px 0 0;padding:10px 12px;border:2px solid var(--orange)"><b>🔗 Modell-Link oder Datei</b>
       <input id="oL" type="url" inputmode="url" value="${esc(cur.link || "")}" placeholder="Link einfügen, z. B. makerworld.com/…" style="display:block;width:100%;margin-top:6px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-size:16px">
       <div class="row2" style="margin-top:6px"><button class="btn" type="button" id="oLget">Werte holen</button><label class="btn" style="text-align:center">STL / 3MF / ZIP<input type="file" id="oFile" multiple hidden></label></div>
+      <label class="btn" style="display:block;text-align:center;margin-top:6px">📷 Foto / Screenshot lesen<input type="file" id="oImg" accept="image/*" hidden></label>
       <div class="m" id="oLinfo" style="margin-top:4px;font-size:13px">Füllt Druckzeit und Gramm automatisch aus.</div></div>
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
@@ -1086,6 +1087,20 @@ function orderSheet(o, preset = {}) {
     }
     const p = await pickProfile(info); if (!p) { $("#oLinfo").textContent = "Abgebrochen."; return; }
     fillFrom({ name: info.title || p.name, hours: p.hours, grams: p.grams }, p.name);
+  });
+  $("#oImg").addEventListener("change", async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    $("#oLinfo").textContent = "Lese Foto … (beim ersten Mal lädt die Texterkennung, ca. 10 MB)";
+    try {
+      const text = await ocrImage(f, (p) => { $("#oLinfo").textContent = `Lese Foto … ${p} %`; });
+      const r = parsePrintText(text);
+      if (!r.hours && !r.grams) { $("#oLinfo").innerHTML = `<span class="bad">Keine Druckzeit oder Gramm im Bild gefunden.</span> Am besten einen Screenshot, auf dem die Zahlen gut lesbar sind.`; return; }
+      fillFrom({ ...r, photo: true }, "Foto");
+      $("#oLinfo").innerHTML += `<br><small>Bitte kurz prüfen, ob die Zahlen stimmen.</small>`;
+    } catch (err) { $("#oLinfo").innerHTML = `<span class="bad">${esc(err.message || String(err))}</span>`; }
+  });
+  $("#oImg").closest("label").addEventListener("click", (e) => {
+    if (apkOld()) { e.preventDefault(); alert("Für die Foto-Auswahl brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“."); }
   });
   $("#oFile").closest("label").addEventListener("click", (e) => {
     if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“."); }
@@ -1408,6 +1423,48 @@ async function parseSlicerFile(file) {
   if (!r.grams && !r.hours) throw new Error("In der Datei wurden keine Druckdaten gefunden.");
   r.name = file.name.replace(/(\.gcode)?\.3mf$|\.gcode$|\.gco$|\.g$/i, "").replace(/^\d{8}-\d{6}__/, "");
   return r;
+}
+// ---- Foto / Screenshot lesen (Texterkennung direkt auf dem Handy, nichts wird hochgeladen)
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  return new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "ocr/tesseract.min.js";
+    sc.onload = () => ok(window.Tesseract); sc.onerror = () => bad(new Error("Texterkennung konnte nicht geladen werden (offline?)")); document.head.appendChild(sc); });
+}
+let ocrWorker = null;
+async function ocrImage(file, progress) {
+  const T = await loadTesseract(), base = new URL("ocr/", location.href).href;
+  if (!ocrWorker) ocrWorker = await T.createWorker(["deu", "eng"], 1, {
+    workerPath: base + "worker.min.js", corePath: base, langPath: base, gzip: true, workerBlobURL: false,
+    logger: (m) => progress && m.status === "recognizing text" && progress(Math.round(m.progress * 100)) });
+  const { data } = await ocrWorker.recognize(file);
+  return data.text || "";
+}
+// Druckzeit und Gramm aus erkanntem Text (Slicer, MakerWorld, Drucker-Display …)
+function parsePrintText(raw) {
+  const t = raw.replace(/[|]/g, " ").replace(/(\d)\s*[,.]\s*(\d)/g, "$1.$2"), lines = t.split(/\n+/);
+  const KEY_T = /(gesamt|total|druckzeit|print(ing)?\s*time|estimated|dauer|zeit|time|prediction)/i, KEY_G = /(gesamt|total|filament|gewicht|weight|verbrauch|used|material)/i;
+  const durs = [], grams = [];
+  lines.forEach((ln, i) => {
+    const ctx = ln + " " + (lines[i - 1] || ""), l = ln.toLowerCase();
+    // 1d 2h 3m 4s / 2 Std 5 Min / 1h23m
+    const parts = [...l.matchAll(/(\d+(?:\.\d+)?)\s*(d|tage?|h|std\.?|stunden?|hours?|m(?![m²³])|min\.?|minuten?|minutes?|s|sek\.?|sec)\b/g)];
+    if (parts.length) {
+      let h = 0;
+      for (const [, n, u] of parts) h += +n * (/^d|^tag/.test(u) ? 24 : /^h|^std|^stun|^hour/.test(u) ? 1 : /^m/.test(u) ? 1 / 60 : 1 / 3600);
+      if (h > 0.01 && h < 500) durs.push({ h, key: KEY_T.test(ctx) });
+    }
+    for (const m of l.matchAll(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/g)) {          // 1:23:45 oder 12:30
+      const h = m[3] != null ? +m[1] + m[2] / 60 + m[3] / 3600 : +m[1] + m[2] / 60;
+      if (h > 0.01 && (m[3] != null || KEY_T.test(ctx))) durs.push({ h, key: KEY_T.test(ctx) });
+    }
+    for (const m of l.matchAll(/[\[(]\s*g\s*[\])]\s*[:=]?\s*(\d+(?:\.\d+)?)/g)) { const g = +m[1]; if (g > 0.2 && g < 5000) grams.push({ g, key: true }); }   // „Filament used [g] 17.8“
+    for (const m of l.matchAll(/(\d+(?:\.\d+)?)\s*(kg|g)\b(?!\/)/g)) {
+      const g = m[2] === "kg" ? m[1] * 1000 : +m[1];
+      if (g > 0.2 && g < 5000 && !(m[2] === "kg" && +m[1] === 1)) grams.push({ g, key: KEY_G.test(ctx) });   // „1 kg“ = Spulengröße
+    }
+  });
+  const best = (arr, k) => { const a = arr.filter((x) => x.key); return (a.length ? a : arr).reduce((m, x) => (x[k] > m[k] ? x : m), arr[0]); };
+  return { hours: durs.length ? best(durs, "h").h : 0, grams: grams.length ? Math.round(best(grams, "g").g * 10) / 10 : 0 };
 }
 let modelCb = null;
 window.__fmModel = (txt) => {          // Antwort der Android-App (verstecktes Laden der Modellseite)
