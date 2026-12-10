@@ -166,6 +166,40 @@ public class MainActivity extends Activity {
             catch (Exception e) { return ""; }
         }
 
+        /** Beliebige Datei (z. B. 3MF aus einem Auftrag) öffnen/teilen – z. B. an die Slicer-App. */
+        @JavascriptInterface
+        public void shareFile(final String b64, final String name, final String text) {
+            runOnUiThread(() -> {
+                try {
+                    String safe = (name == null ? "Datei" : name).replaceAll("[^\\p{L}\\p{N} ._()-]", "_");
+                    java.io.File dir = ShareProvider.dir(MainActivity.this);
+                    java.io.File[] old = dir.listFiles();
+                    if (old != null) for (java.io.File f : old) f.delete();
+                    java.io.File f = new java.io.File(dir, safe);
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                        out.write(android.util.Base64.decode(b64, android.util.Base64.DEFAULT));
+                    }
+                    Uri uri = new Uri.Builder().scheme("content").authority(ShareProvider.AUTHORITY).appendPath(safe).build();
+                    String mime = ShareProvider.mimeOf(safe);
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(uri, mime);
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType(mime);
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    if (text != null) send.putExtra(Intent.EXTRA_TEXT, text);
+                    send.setClipData(android.content.ClipData.newRawUri(safe, uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(send, "Datei öffnen oder teilen");
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{view});
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(chooser);
+                } catch (Exception e) {
+                    android.widget.Toast.makeText(MainActivity.this, "Öffnen fehlgeschlagen: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
         /** Rechnungs-PDF (Base64) an WhatsApp & Co. teilen. */
         @JavascriptInterface
         public void sharePdf(final String b64, final String name, final String text) {

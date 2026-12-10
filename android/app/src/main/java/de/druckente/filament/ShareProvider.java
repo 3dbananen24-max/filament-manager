@@ -48,7 +48,22 @@ public class ShareProvider extends ContentProvider {
         }
     }
 
-    @Override public String getType(Uri uri) { return "application/pdf"; }
+    static String mimeOf(String name) {
+        String n = name.toLowerCase();
+        if (n.endsWith(".pdf")) return "application/pdf";
+        if (n.endsWith(".3mf")) return "model/3mf";
+        if (n.endsWith(".stl")) return "model/stl";
+        if (n.endsWith(".zip")) return "application/zip";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if (n.endsWith(".gcode") || n.endsWith(".txt")) return "text/plain";
+        return "application/octet-stream";
+    }
+
+    @Override public String getType(Uri uri) {
+        String n = uri.getLastPathSegment();
+        return n == null ? "application/octet-stream" : mimeOf(n);
+    }
     @Override public Uri insert(Uri uri, ContentValues v) { return null; }
     @Override public int delete(Uri uri, String s, String[] a) { return 0; }
     @Override public int update(Uri uri, ContentValues v, String s, String[] a) { return 0; }

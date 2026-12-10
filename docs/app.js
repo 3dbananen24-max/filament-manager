@@ -77,7 +77,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.27";
+const APP_VERSION = "4.28";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -548,8 +548,8 @@ function renderMore() {
 
 // ------------------------------------------------------------------ Bottom-Sheets
 // ---- Versionsanzeige: oben im Kopf, Antippen zeigt alle Versionen und ob es Neues gibt
-const APK_MIN = "4.24";   // ab dieser APK gehen Drucken, Teilen, Link-Auslesen und Dateiauswahl
-const apkOld = () => (!!window.FMAndroid || navigator.userAgent.includes("FilamentApp")) && !(apkVersion() && vNum(apkVersion()) >= vNum(APK_MIN));
+const APK_MIN = "4.28";   // neueste APK-Funktionen (Dateien aus Aufträgen öffnen) – darunter wird das Versions-Schild orange
+const apkOld = () => (!!window.FMAndroid || navigator.userAgent.includes("FilamentApp")) && !(apkVersion() && vNum(apkVersion()) >= vNum("4.24"));   // Dateiauswahl ab 4.24
 const REL = "https://github.com/3dbananen24-max/filament-manager/releases/latest/download/";
 const apkVersion = () => { try { return window.FMAndroid && FMAndroid.version ? FMAndroid.version() : null; } catch { return null; } };
 const vNum = (v) => String(v || "0").split(".").map(Number).reduce((a, x, i) => a + (x || 0) / 1000 ** i, 0);
@@ -945,19 +945,123 @@ const qtyOf = (o) => Math.max(o.qty || 1, 1);
 const orderLines = (o) => [[o.name || "3D-Druck", qtyOf(o), +o.price || 0],
   ...(o.extras || []).filter((x) => (x.name || "").trim() || x.price).map((x) => [x.name || "Teil", Math.max(x.qty || 1, 1), +x.price || 0])];
 const orderTotal = (o) => Math.round(Math.max(orderLines(o).reduce((a, [, q, p]) => a + q * p, 0) + (+o.shipping || 0) - (+o.discount || 0), 0) * 100) / 100;
-function salePrice(s, g, h) {
-  const mat = g * (s ? ppg(s) : 0.02), pow = (h * settings.watts / 1000) * settings.kwh, i = inv();
+function salePrice(s, g, h, more = []) {
+  const mat = g * (s ? ppg(s) : 0.02) + more.reduce((a, [ms, mg]) => a + mg * (ms ? ppg(ms) : 0.02), 0), pow = (h * settings.watts / 1000) * settings.kwh, i = inv();
   const base = mat + pow, machine = h * (+i.hourly || 0), total = (base + machine) * (1 + (+i.profit || 0) / 100);
   return { material: mat, power: pow, machine, cost: base + machine, price: total > 0 ? Math.round(total * 2 + 0.4999) / 2 : 0 };
+}
+const fmtSize = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(b / 1024)) + " KB");
+// ---- Mehrfarbige Aufträge: weitere Rollen pro Auftrag (wie order_parts am PC)
+const orderParts = (o) => [...(o.spool_uid || o.grams ? [[o.spool_uid || "", +o.grams || 0]] : []),
+  ...(o.more || []).filter((x) => x.spool_uid || x.grams).map((x) => [x.spool_uid || "", +x.grams || 0])];
+const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || "").trim()); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+function suggestSpool(list, info) {          // wie suggest_spool am PC
+  let best = null, top = 0; const want = hexRgb(info.color), mat = (info.material || "").toUpperCase().split(/\s+/)[0] || "";
+  for (const s of list) {
+    if (s.remaining_g <= 0) continue;
+    let sc = 0;
+    if (mat && (s.material || "").toUpperCase().startsWith(mat)) sc += 3;
+    const have = hexRgb(s.color);
+    if (want && have) { const d = Math.hypot(want[0] - have[0], want[1] - have[1], want[2] - have[2]); sc += d < 40 ? 4 : d < 90 ? 2 : 0; }
+    if ((s.location || "").toLowerCase().includes("drucker")) sc += 1;
+    if (s.remaining_g >= (info.grams || 0)) sc += 0.5;
+    if (s.sealed) sc -= 2.5;
+    if (sc > top) { best = s; top = sc; }
+  }
+  return best;
+}
+function matchFilaments(list, fil) {
+  const used = new Set();
+  return fil.map((f) => { const s = suggestSpool(list.filter((x) => !used.has(x.uid)), f); if (s) used.add(s.uid); return [s, f]; });
+}
+function slicerFilaments(gcode = "", infoXml = "") {      // wie slicer_filaments am PC
+  const out = new Map();
+  for (const m of String(infoXml).matchAll(/<filament\b([^>]*)>/g)) {
+    const a = Object.fromEntries([...m[1].matchAll(/(\w+)="([^"]*)"/g)].map((x) => [x[1], x[2]]));
+    const g = +a.used_g || 0; if (g <= 0) continue;
+    const k = a.id || String(out.size);
+    if (!out.has(k)) out.set(k, { material: a.type || "", color: (a.color || "").slice(0, 7), grams: 0 });
+    out.get(k).grams += g;
+  }
+  if (!out.size && gcode) {
+    const m = gcode.match(/;\s*(?:total\s+)?filament used \[g\]\s*[=:]\s*([^\n]+)/i), vals = m ? (m[1].match(/[\d.]+/g) || []).map(Number) : [];
+    const cm = gcode.match(/;\s*(?:filament_colour|extruder_colour)\s*=\s*([^\n]+)/i), cols = cm ? cm[1].match(/#[0-9A-Fa-f]{6}/g) || [] : [];
+    const tm = gcode.match(/;\s*filament_type\s*=\s*([^\n]+)/i), types = tm ? tm[1].split(/[;,]/).map((x) => x.trim()) : [];
+    vals.forEach((g, i) => { if (g > 0) out.set(String(i), { material: types[i] || "", color: cols[i] || "", grams: g }); });
+  }
+  const lst = [...out.values()].sort((a, b) => b.grams - a.grams);
+  lst.forEach((x) => { x.grams = Math.round(x.grams * 10) / 10; });
+  return lst.length > 1 ? lst : [];
+}
+// Direkt abbuchen (für mehrfarbige Aufträge – eine Buchung pro Rolle)
+function bookDirect(s, name, g, h) {
+  if (s.sealed) { s.sealed = false; s.opened = today(); }
+  const d = new Date();
+  doc.history.unshift({ uid: newUid(), t: nowMs(), name: name || "Druck", grams: g, hours: h,
+    cost_material: +(g * ppg(s)).toFixed(4), cost_power: +((h * settings.watts / 1000) * settings.kwh).toFixed(4),
+    cost_machine: +(h * machineRate()).toFixed(4), file: "", failed: false, pct: 100,
+    spool_id: s.id, spool_uid: s.uid, spool: label(s), material: s.material || "",
+    date: `${today()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` });
+}
+
+// ---- Dateien am Auftrag (Supabase Storage, Bucket „auftraege“)
+const BUCKET = "auftraege";
+const safeName = (n) => (String(n).replace(/[^\p{L}\p{N} ._()-]/gu, "_").trim() || "Datei").slice(-120);
+async function storeReq(method, path, body, type = "application/octet-stream", extra = {}) {
+  await ensure();
+  const r = await fetch(auth.url.replace(/\/$/, "") + path, { method, body, headers: { apikey: auth.key, Authorization: "Bearer " + auth.access, "Content-Type": type, ...extra } });
+  if (!r.ok) {
+    const t = await r.text();
+    if ((r.status === 400 || r.status === 404) && /bucket/i.test(t)) throw new Error("Der Datei-Speicher ist in Supabase noch nicht eingerichtet (SQL aus supabase_dateien.sql ausführen).");
+    if (r.status === 413 || /too large|exceeded/i.test(t)) throw new Error("Datei ist zu groß (max. 50 MB).");
+    throw new Error(`Cloud-Fehler ${r.status}`);
+  }
+  return r;
+}
+const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
+async function fileUpload(orderUid, file) {
+  const name = safeName(file.name), path = `${auth.uid}/${orderUid}/${name}`;
+  await storeReq("POST", `/storage/v1/object/${BUCKET}/${encPath(path)}`, file, file.type || "application/octet-stream", { "x-upsert": "true" });
+  return { name, path, size: file.size, date: today() };
+}
+async function fileOpen(f) {
+  if (!f.path) return toast("Diese Datei liegt nur auf dem PC");
+  toast(`Lade „${f.name}“ …`);
+  try {
+    const blob = await (await storeReq("GET", `/storage/v1/object/authenticated/${BUCKET}/${encPath(f.path)}`)).blob();
+    if (window.FMAndroid && !FMAndroid.shareFile) return alert("Zum Öffnen von Dateien brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“.");
+    if (window.FMAndroid && FMAndroid.shareFile) {
+      const b64 = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
+      return FMAndroid.shareFile(b64, f.name, "Datei aus dem Filament-Manager");
+    }
+    const file = new File([blob], f.name, { type: blob.type || "application/octet-stream" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch {} return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { toast(e.message); }
+}
+async function filesSync(o, add, rem) {
+  if (!add.length && !rem.length) return;
+  const errs = [];
+  for (const f of rem) { try { if (f.path) await storeReq("DELETE", `/storage/v1/object/${BUCKET}`, JSON.stringify({ prefixes: [f.path] }), "application/json"); } catch (e) { errs.push(e.message); } }
+  if (add.length) toast(`Lade ${add.length} Datei(en) hoch …`);
+  for (const file of add) {
+    try { const m = await fileUpload(o.uid, file); o.files = [...(o.files || []).filter((x) => x.name !== m.name), m]; }
+    catch (e) { errs.push(`${file.name}: ${e.message}`); }
+  }
+  commit();
+  if (errs.length) alert("Nicht alles hat geklappt:\n" + errs.slice(0, 4).join("\n"));
+  else if (add.length) toast(`${add.length} Datei(en) am Auftrag gespeichert ☁`);
 }
 function orderNeeds() {
   const left = Object.fromEntries(doc.spools.map((s) => [s.uid, s.remaining_g]));
   for (const q of doc.queue || []) left[q.spool_uid] = (left[q.spool_uid] || 0) - (q.grams || 0);
   const out = {};
   for (const o of doc.orders || []) {
-    if (!["Offen", "Druckt"].includes(o.status) || !o.spool_uid || o.booked) continue;
-    left[o.spool_uid] = (left[o.spool_uid] || 0) - (o.grams || 0) * qtyOf(o);
-    out[o.uid] = [left[o.spool_uid] >= 0, -left[o.spool_uid]];
+    const parts = orderParts(o).filter(([u]) => u);
+    if (!["Offen", "Druckt"].includes(o.status) || !parts.length || o.booked) continue;
+    let ok = true, miss = 0;
+    for (const [u, g] of parts) { left[u] = (left[u] || 0) - g * qtyOf(o); if (left[u] < 0) { ok = false; miss -= left[u]; } }
+    out[o.uid] = [ok, miss];
   }
   return out;
 }
@@ -985,7 +1089,7 @@ function renderOrders() {
     else if (!s && ["Offen", "Druckt"].includes(o.status)) chk = `<span class="bad">Spule fehlt</span>`;
     else if (o.booked) chk = `<span class="good">✓ gebucht</span>`;
     return `<div class="row" data-oid="${esc(o.uid)}"${o.status === "Abgeholt" ? ' style="opacity:.6"' : ""}><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
-      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
+      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.more || []).length ? ` · 🎨 ${o.more.length + 1} Farben` : ""}${(o.files || []).length ? ` · 📎 ${o.files.length}` : ""}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
       <div class="x">${orderTotal(o) ? `<b>${fmtEur(orderTotal(o))}</b><br>` : ""}${isOffer(o) ? `<small class="m">${o.offer_no ? esc(o.offer_no) : "Angebot"}</small>` : `<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>`}${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
   }).join("") : `<div class="m" style="margin-top:8px">${(doc.orders || []).length ? "Alle Aufträge sind abgeholt." : "Noch keine Aufträge. Mit „+ Auftrag“ eintragen, wer was bestellt hat – daraus wird mit einem Tipp die Rechnung."}</div>`;
   const run = (doc.orders || []).filter((o) => !["Abgeholt", "Angebot"].includes(o.status)).length, offers = (doc.orders || []).filter(isOffer).length;
@@ -1011,14 +1115,35 @@ function orderSheet(o, preset = {}) {
       lab: `${(h.date || "").slice(8, 10)}.${(h.date || "").slice(5, 7)}. ${h.name} · ${fmtG(h.grams)}${h.hours ? " · " + fmtH(h.hours) : ""}` })),
   ];
   let fromHist = null;
+  const files = [...(cur.files || [])], filesAdd = [], filesDel = [];
+  const fRow = (s, g) => `<div class="rrow" style="display:grid;grid-template-columns:1fr 70px 34px;gap:6px;margin-top:6px">
+      <select class="rs"><option value="">(noch offen)</option>${doc.spools.filter((x) => x.remaining_g > 0 || (s && x.uid === s)).map((x) => `<option value="${esc(x.uid)}"${x.uid === s ? " selected" : ""}>${esc(label(x))} – ${fmtG(x.remaining_g)}</option>`).join("")}</select>
+      <input class="rg" inputmode="decimal" placeholder="g" value="${g ? String(+(+g).toFixed(2)).replace(".", ",") : ""}"><button class="btn" type="button" data-rdel style="padding:0">✕</button></div>`;
+  const more = () => [...document.querySelectorAll("#oR .rrow")].map((r) => [byUid(r.querySelector(".rs").value), num(r.querySelector(".rg").value, 0)]).filter(([s, g]) => s || g);
+  const showFiles = () => {
+    $("#oFl").innerHTML = files.map((f, i) => `<div class="row" style="padding:8px 0"><div>☁ <b>${esc(f.name)}</b><br><small class="m">${f.size ? fmtSize(f.size) + " · " : ""}${esc(dmy(f.date || ""))}</small></div>
+        <div class="x"><button class="btn mini" type="button" data-fopen="${i}">Öffnen</button> <button class="btn mini" type="button" data-fdel="${i}">✕</button></div></div>`).join("") +
+      filesAdd.map((f, i) => `<div class="row" style="padding:8px 0"><div>⇡ <b>${esc(f.name)}</b><br><small class="m">wird beim Speichern hochgeladen</small></div><div class="x"><button class="btn mini" type="button" data-fnew="${i}">✕</button></div></div>`).join("") ||
+      `<div class="m" style="font-size:13px;margin-top:4px">Noch keine Dateien. Slicer-Dateien (3MF, G-Code) werden in der Cloud gespeichert und lassen sich am PC und Handy öffnen.</div>`;
+  };
+  const attach = (list) => { for (const f of list) { if (f.size > 50 * 1024 * 1024) { toast(`${f.name}: größer als 50 MB`); continue; } if (!filesAdd.some((x) => x.name === f.name && x.size === f.size)) filesAdd.push(f); } showFiles(); };
+  const setFilaments = (fil) => {
+    const pairs = matchFilaments(doc.spools.filter((x) => x.remaining_g > 0), fil);
+    const [s0, f0] = pairs[0];
+    if (s0 && [...$("#oS").options].some((op) => op.value === s0.uid)) $("#oS").value = s0.uid;
+    $("#oG").value = nf(f0.grams);
+    $("#oR").innerHTML = pairs.slice(1).map(([s, f]) => fRow(s ? s.uid : "", f.grams)).join("");
+  };
   const fillFrom = (r, src) => {
     if (r.name && !$("#oN").value.trim()) $("#oN").value = r.name;
     if (r.grams) $("#oG").value = nf(Math.round(r.grams * 10) / 10);
+    if (r.filaments && r.filaments.length > 1) setFilaments(r.filaments);
     if (r.hours) { const mm = Math.round(r.hours * 60); $("#oH").value = Math.floor(mm / 60); $("#oM").value = mm % 60; }
-    if (!num($("#oP").value)) { const v = vals(); if (v.g || v.h) $("#oP").value = salePrice(v.s, v.g, v.h).price.toFixed(2).replace(".", ","); }
+    if (!num($("#oP").value)) { const v = vals(); if (v.g || v.h) $("#oP").value = salePrice(v.s, v.g, v.h, more()).price.toFixed(2).replace(".", ","); }
     $("#oLinfo").innerHTML = r.estimate
       ? `<span class="good">≈ Schätzung aus ${esc(src)}:</span> ca. ${fmtH(r.hours)} · ca. ${fmtG(r.grams)}<br><small>gerechnet mit 15 % Füllung und 3 Wänden – genauer wird's mit einer geslicten 3MF</small>`
-      : `<span class="good">✓ ${esc(src)}:</span> ${r.hours ? fmtH(r.hours) : "Zeit ?"} · ${r.grams ? fmtG(r.grams) : "Gramm ?"}` + (r.grams ? "" : " – Gramm bitte selbst eintragen");
+      : `<span class="good">✓ ${esc(src)}:</span> ${r.hours ? fmtH(r.hours) : "Zeit ?"} · ${r.grams ? fmtG(r.grams) : "Gramm ?"}` + (r.grams ? "" : " – Gramm bitte selbst eintragen") +
+        (r.filaments && r.filaments.length > 1 ? `<br><small>🎨 ${r.filaments.length} Farben erkannt: ${r.filaments.map((f) => `${esc(f.material || "")} ${fmtG(f.grams)}`).join(" + ")} – Rollen bitte kurz prüfen</small>` : "");
     upd();
   };
   openSheet(`<h3>${isNew ? (cur.status === "Angebot" ? "Neues Angebot" : "Neuer Auftrag") : (cur.status === "Angebot" ? "Angebot" : "Auftrag")}</h3>
@@ -1034,6 +1159,8 @@ function orderSheet(o, preset = {}) {
     <label class="f">Was wird gedruckt?<input id="oN" value="${esc(cur.name)}" placeholder="z. B. Schlüsselanhänger"></label>
     <label class="f">Farbe / Spule<select id="oS"><option value="">(noch offen)</option>${avail.map((s) => `<option value="${esc(s.uid)}"${s.uid === cur.spool_uid ? " selected" : ""}>${esc(label(s))} – ${fmtG(s.remaining_g)}${s.ordered ? " (unterwegs)" : ""}</option>`).join("")}</select></label>
     <div class="row2"><label class="f">Filament pro Stück (g)<input id="oG" inputmode="decimal" value="${nf(cur.grams)}"></label><label class="f">Stückzahl<input id="oQ" inputmode="numeric" value="${qtyOf(cur)}"></label></div>
+    <div style="margin-top:12px"><b>🎨 Weitere Farben / Rollen</b><div class="m" style="font-size:13px">Für mehrfarbige Drucke – Gramm pro Stück je Rolle</div><div id="oR"></div>
+      <button class="btn" type="button" id="oRadd" style="width:100%;margin-top:6px">+ weitere Rolle</button></div>
     <div class="row2"><label class="f">Druckzeit Std.<input id="oH" inputmode="numeric" value="${m ? Math.floor(m / 60) : ""}" placeholder="0"></label><label class="f">Min.<input id="oM" inputmode="numeric" value="${m ? m % 60 : ""}" placeholder="0"></label></div>
     <div class="row2"><label class="f">Preis pro Stück (€)<input id="oP" inputmode="decimal" value="${nf(cur.price)}"></label><label class="f">&nbsp;<button class="btn" type="button" id="oSug" style="width:100%;margin-top:4px">Preis vorschlagen</button></label></div>
     <div style="margin-top:14px"><b>Weitere Teile auf dieser Rechnung</b><div id="oX"></div>
@@ -1042,6 +1169,9 @@ function orderSheet(o, preset = {}) {
     <div class="row2"><label class="f">Stand<select id="oSt">${ORDER_STATUS.map((x) => `<option${x === cur.status ? " selected" : ""}>${x}</option>`).join("")}</select></label>
     <label class="check" style="margin-top:34px"><input type="checkbox" id="oPd"${cur.paid ? " checked" : ""}> Bezahlt</label></div>
     <label class="f">Notiz<input id="oNo" value="${esc(cur.note || "")}"></label>
+    <div style="margin-top:12px"><b>📎 Dateien am Auftrag</b><div id="oFl"></div>
+      <label class="btn" style="display:block;text-align:center;margin-top:6px">+ Datei anhängen<input type="file" id="oFadd" multiple hidden></label>
+      <label class="check" style="font-size:14px;margin-top:6px"><input type="checkbox" id="oAtt" checked> Gelesene Slicer-Dateien automatisch anhängen</label></div>
     <div class="info" id="oI"></div>
     <div class="acts">${isNew ? `<button class="btn" data-a="x">Abbrechen</button>` : `<button class="btn del" data-a="del">Löschen</button>`}<button class="btn pri" data-a="ok">Speichern</button>
     <button class="btn wide" data-a="offer">📄 Angebot ${cur.offer_no ? "ansehen (" + esc(cur.offer_no) + ")" : "erstellen"}</button>
@@ -1055,12 +1185,16 @@ function orderSheet(o, preset = {}) {
   const vals = () => ({ s: byUid($("#oS").value), g: num($("#oG").value, 0), q: Math.max(Math.round(num($("#oQ").value, 1)), 1),
     h: num($("#oH").value, 0) + num($("#oM").value, 0) / 60, p: num($("#oP").value, 0) });
   const upd = () => {
-    const { s, g, q, h, p } = vals(), c = salePrice(s, g, h), lines = [];
+    const { s, g, q, h, p } = vals(), mr = more(), c = salePrice(s, g, h, mr), lines = [];
     if (s && (fromHist || (o && o.booked))) lines.push(`<span class="good">✓ Schon gedruckt</span> – Filament ist bereits abgebucht`);
-    else if (s) {
-      const other = (doc.orders || []).filter((x) => x.spool_uid === s.uid && x !== o && !x.booked && ["Offen", "Druckt"].includes(x.status)).reduce((a, x) => a + (x.grams || 0) * qtyOf(x), 0);
-      const left = s.remaining_g - other - g * q;
-      lines.push((left >= 0 ? `<span class="good">✓ Farbe da</span> – ` : `<span class="bad">⚠ Reicht nicht</span> – `) + `braucht ${fmtG(g * q)}, auf der Spule ${fmtG(s.remaining_g)}` + (other ? `, andere Aufträge ${fmtG(other)}` : "") + (left < 0 ? ` → fehlen ${fmtG(-left)}` : ""));
+    else if (s || mr.some(([x]) => x)) {
+      for (const [ps, pg] of [[s, g], ...mr]) {
+        if (!ps) continue;
+        const other = (doc.orders || []).filter((x) => x !== o && !x.booked && ["Offen", "Druckt"].includes(x.status))
+          .reduce((a, x) => a + orderParts(x).filter(([u]) => u === ps.uid).reduce((b, [, gg]) => b + gg, 0) * qtyOf(x), 0);
+        const left = ps.remaining_g - other - pg * q, nm = mr.length ? `${esc(ps.color_name || label(ps))}: ` : "";
+        lines.push((left >= 0 ? `<span class="good">✓ ${nm}Farbe da</span> – ` : `<span class="bad">⚠ ${nm}Reicht nicht</span> – `) + `braucht ${fmtG(pg * q)}, auf der Spule ${fmtG(ps.remaining_g)}` + (other ? `, andere Aufträge ${fmtG(other)}` : "") + (left < 0 ? ` → fehlen ${fmtG(-left)}` : ""));
+      }
     } else lines.push("Noch keine Spule gewählt – gerechnet wird mit 20 €/kg.");
     lines.push(`Kosten pro Stück: Filament ${fmtEur(c.material)} · Strom ${fmtEur(c.power)} · Druckstunden ${fmtEur(c.machine)} → <b>${fmtEur(c.cost)}</b>`);
     lines.push(`Vorschlag: ${fmtEur(c.price)} pro Stück` + (p ? ` · Hauptteil ${fmtEur(p * q)}, Gewinn ${fmtEur((p - c.cost) * q)}` : ""));
@@ -1072,6 +1206,19 @@ function orderSheet(o, preset = {}) {
   $("#oXadd").addEventListener("click", () => { $("#oX").insertAdjacentHTML("beforeend", xRow()); $("#oX .xrow:last-child .xn").focus(); upd(); });
   $("#oX").addEventListener("click", (e) => { const d = e.target.closest("[data-xdel]"); if (d) { d.closest(".xrow").remove(); upd(); } });
   $("#oX").addEventListener("input", upd);
+  $("#oR").innerHTML = (cur.more || []).map((x) => fRow(x.spool_uid, x.grams)).join("");
+  $("#oRadd").addEventListener("click", () => { $("#oR").insertAdjacentHTML("beforeend", fRow("", 0)); upd(); });
+  $("#oR").addEventListener("click", (e) => { const d = e.target.closest("[data-rdel]"); if (d) { d.closest(".rrow").remove(); upd(); } });
+  $("#oR").addEventListener("input", upd); $("#oR").addEventListener("change", upd);
+  showFiles();
+  $("#oFl").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-fopen],[data-fdel],[data-fnew]"); if (!b) return;
+    if (b.dataset.fopen != null) return fileOpen(files[+b.dataset.fopen]);
+    if (b.dataset.fnew != null) { filesAdd.splice(+b.dataset.fnew, 1); return showFiles(); }
+    const f = files[+b.dataset.fdel]; if (f && confirm(`„${f.name}“ vom Auftrag entfernen?`)) { filesDel.push(...files.splice(+b.dataset.fdel, 1)); showFiles(); }
+  });
+  $("#oFadd").addEventListener("change", (e) => { attach([...e.target.files]); e.target.value = ""; });
+  $("#oFadd").closest("label").addEventListener("click", (e) => { if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App."); } });
   ["#oS", "#oG", "#oQ", "#oH", "#oM", "#oP", "#oShip", "#oDisc"].forEach((k) => $(k).addEventListener("input", upd)); upd();
   $("#oLget").addEventListener("click", async () => {
     const url = $("#oL").value.trim();
@@ -1106,10 +1253,11 @@ function orderSheet(o, preset = {}) {
     if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App.\nOben auf das orange Versions-Schild tippen → „Neueste Android-App laden“."); }
   });
   $("#oFile").addEventListener("change", async (e) => {
-    const files = [...e.target.files]; if (!files.length) return;
-    $("#oLinfo").textContent = files.length > 1 ? `Lese ${files.length} Dateien …` : "Lese Datei …";
+    const picked = [...e.target.files]; if (!picked.length) return;
+    $("#oLinfo").textContent = picked.length > 1 ? `Lese ${picked.length} Dateien …` : "Lese Datei …";
+    if ($("#oAtt").checked) attach(picked.filter((f) => !/\.(png|jpe?g|webp)$/i.test(f.name)));
     try {
-      const list = await parseSlicerFiles(files);
+      const list = await parseSlicerFiles(picked);
       if (list.length === 1) fillFrom(list[0], list[0].name);
       else {
         const all = { name: `Alle ${list.length} Teile zusammen`, hours: list.reduce((a, x) => a + (x.hours || 0), 0), grams: list.reduce((a, x) => a + (x.grams || 0), 0), plates: 0, estimate: list.some((x) => x.estimate) };
@@ -1129,14 +1277,15 @@ function orderSheet(o, preset = {}) {
     if (!num($("#oP").value)) { const v = vals(); $("#oP").value = salePrice(v.s, v.g, v.h).price.toFixed(2).replace(".", ","); }
     upd(); toast(fromHist ? "Übernommen – Filament ist schon gebucht" : "Übernommen");
   });
-  $("#oSug").addEventListener("click", () => { const { s, g, h } = vals(); $("#oP").value = salePrice(s, g, h).price.toFixed(2).replace(".", ","); upd(); });
+  $("#oSug").addEventListener("click", () => { const { s, g, h } = vals(); $("#oP").value = salePrice(s, g, h, more()).price.toFixed(2).replace(".", ","); upd(); });
   const save = () => {
     const { s, g, q, h, p } = vals();
     if (!$("#oC").value.trim() && !$("#oN").value.trim()) { toast("Bitte Kunde oder Druck eintragen"); return null; }
     const t = o || { uid: newUid(), t: nowMs(), created: today() }, old = o ? o.status : null;
     Object.assign(t, { customer: $("#oC").value.trim(), name: $("#oN").value.trim(), spool_uid: s ? s.uid : "", grams: g, hours: h, qty: q,
       price: p, status: $("#oSt").value, note: $("#oNo").value.trim(), extras: extras(),
-      shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0), link: $("#oL").value.trim() });
+      shipping: num($("#oShip").value, 0), discount: num($("#oDisc").value, 0), link: $("#oL").value.trim(),
+      more: more().map(([ms, mg]) => ({ spool_uid: ms ? ms.uid : "", grams: mg })), files });
     if (fromHist) { t.booked = true; t.history_uid = fromHist; }
     const paid = $("#oPd").checked;
     if (paid && !t.paid) t.paid_date = today();
@@ -1150,6 +1299,7 @@ function orderSheet(o, preset = {}) {
     if (a === "del") { if (confirm(`Auftrag „${cur.name || cur.customer}“ wirklich löschen?`)) { doc.orders = doc.orders.filter((x) => x !== o); closeSheet(); commit(); } return; }
     const r = save(); if (!r) return;
     const [t, old] = r;
+    if (filesAdd.length || filesDel.length) filesSync(t, [...filesAdd], [...filesDel]);
     closeSheet(); commit();
     if (a === "inv") return invoiceOpen(t);
     if (a === "offer") return invoiceOpen(t, "Angebot");
@@ -1159,6 +1309,13 @@ function orderSheet(o, preset = {}) {
   };
 }
 function orderFinished(o) {
+  const parts = orderParts(o).map(([u, g]) => [byUid(u), g]).filter(([ps, g]) => ps && g > 0);
+  if (parts.length > 1 && !o.booked) {
+    const q = qtyOf(o);
+    if (!confirm(`„${o.name}“ ist fertig.\nFilament jetzt abbuchen?\n\n${parts.map(([ps, g]) => `• ${fmtG(g * q)} von ${label(ps)}`).join("\n")}`)) return;
+    parts.forEach(([ps, g], k) => bookDirect(ps, `${o.name} für ${o.customer}`.trim(), g * q, k === 0 ? (o.hours || 0) * q : 0));
+    o.booked = true; commit(); toast("Alle Rollen abgebucht"); return;
+  }
   const s = byUid(o.spool_uid);
   if (!s || !o.grams || o.booked) return;
   if (!confirm(`„${o.name}“ ist fertig.\nFilament (${fmtG(o.grams * qtyOf(o))}) jetzt von ${label(s)} abbuchen?`)) return;
@@ -1404,6 +1561,7 @@ async function parseSlicerFile(file) {
     const f = await unzipEntries(await file.arrayBuffer(), (n) => /slice_info\.config$/i.test(n) || /plate_1\.gcode$/i.test(n) || (/\.gcode$/i.test(n)));
     const g = Object.keys(f).find((n) => /\.gcode$/i.test(n)); if (g) r = parseGcodeText(f[g].slice(0, 300000) + "\n" + f[g].slice(-600000));
     const info = Object.keys(f).find((n) => /slice_info\.config$/i.test(n));
+    const fil = slicerFilaments(g ? f[g].slice(0, 400000) + f[g].slice(-400000) : "", info ? f[info] : ""); if (fil.length) r.filaments = fil;
     if (info) {
       const x = f[info], w = [...x.matchAll(/key="weight"\s+value="([\d.]+)"/g)].reduce((a, m) => a + +m[1], 0), pr = [...x.matchAll(/key="prediction"\s+value="(\d+)"/g)].reduce((a, m) => a + +m[1], 0);
       if (w > 0 && !r.grams) r.grams = w; if (pr && !r.hours) r.hours = pr / 3600;
@@ -1418,6 +1576,7 @@ async function parseSlicerFile(file) {
   } else {
     const head = await file.slice(0, 262144).text(), tail = file.size > 786432 ? await file.slice(file.size - 524288).text() : await file.slice(262144).text();
     r = parseGcodeText(head + "\n" + tail);
+    const fil = slicerFilaments(head + "\n" + tail); if (fil.length) r.filaments = fil;
   }
   if (!r.grams && r.length_mm) r.grams = r.length_mm / 10 * Math.PI * ((r.diameter || 1.75) / 20) ** 2 * (r.density || 1.24);
   if (!r.grams && !r.hours) throw new Error("In der Datei wurden keine Druckdaten gefunden.");

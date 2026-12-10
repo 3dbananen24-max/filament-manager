@@ -61,6 +61,7 @@ PC und Handy teilen sich die Daten über ein **kostenloses Supabase-Konto**. Nur
 1. **Konto anlegen:** auf [supabase.com](https://supabase.com) → *Start your project* → mit GitHub anmelden.
 2. **Projekt erstellen:** *New project* → Name z. B. `filament`, beliebiges Datenbank-Passwort, Region **Frankfurt (eu-central-1)** → *Create*. Ca. 2 Minuten warten.
 3. **Tabelle anlegen:** links *SQL Editor* → den Inhalt von [`supabase_setup.sql`](supabase_setup.sql) einfügen → *Run*.
+   *Für Dateien an Aufträgen (Slicer-Dateien, 3MF):* genauso den Inhalt von [`supabase_dateien.sql`](supabase_dateien.sql) ausführen.
 4. **Deinen Benutzer anlegen:** links *Authentication* → *Users* → *Add user* → *Create new user* → E-Mail + Passwort eingeben, **Auto Confirm User** anhaken → *Create*.
 5. **Fremde aussperren (empfohlen):** *Authentication* → *Sign In / Providers* → **Allow new users to sign up** ausschalten → *Save*.
 6. **Zugangsdaten kopieren:** *Project Settings* (Zahnrad) → *Data API* bzw. *API Keys*: die **Project URL** und den **anon public**- bzw. **publishable**-Key.

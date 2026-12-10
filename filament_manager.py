@@ -28,6 +28,7 @@ import copy
 import math
 import zipfile
 import shutil
+import subprocess
 import webbrowser
 from datetime import datetime, date
 import tkinter as tk
@@ -38,7 +39,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.26"
+APP_VERSION = "4.28"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -833,9 +834,10 @@ def product_from_url(url, brands):
 
 
 # ----------------------------------------------------------------- Verkaufen
-def sale_price(settings, spool, grams, hours):
-    """Preisvorschlag pro Stück: Filament + Strom + Fehldruck-Aufschlag + Druckstunden, dann Gewinnaufschlag."""
-    mat = grams * (price_per_g(spool) if spool else 0.02)
+def sale_price(settings, spool, grams, hours, more=()):
+    """Preisvorschlag pro Stück: Filament + Strom + Fehldruck-Aufschlag + Druckstunden, dann Gewinnaufschlag.
+    more: weitere Rollen [(spool, Gramm)] bei mehrfarbigen Drucken."""
+    mat = grams * (price_per_g(spool) if spool else 0.02) + sum(g * (price_per_g(s) if s else 0.02) for s, g in more)
     power = hours * settings.get("printer_watts", 120) / 1000 * settings.get("power_price_kwh", 0.35)
     base = (mat + power) * (1 + settings.get("failure_markup_pct", 0) / 100)
     machine = hours * machine_rate(settings)
@@ -933,6 +935,21 @@ def fetch_model_info(url):
         return model_info_from_html(r.read(3_000_000).decode("utf-8", "ignore"))
 
 
+def order_parts(o):
+    """Alle Rollen eines Auftrags: [(spool_uid, Gramm pro Stück)] – Hauptfarbe + weitere Farben/Rollen."""
+    parts = []
+    if o.get("spool_uid") or o.get("grams"):
+        parts.append((o.get("spool_uid", ""), float(o.get("grams", 0) or 0)))
+    for x in o.get("more") or []:
+        if x.get("spool_uid") or x.get("grams"):
+            parts.append((x.get("spool_uid", ""), float(x.get("grams", 0) or 0)))
+    return parts
+
+
+def order_grams(o):
+    return sum(g for _, g in order_parts(o))
+
+
 def order_needs(store):
     """{order_uid: (reicht?, fehlende Gramm)} – offene Aufträge der Reihe nach von der Spule abziehen."""
     left = {s["uid"]: s.get("remaining_g", 0) for s in store.spools}
@@ -940,11 +957,15 @@ def order_needs(store):
         left[q["spool_uid"]] = left.get(q["spool_uid"], 0) - q.get("grams", 0)
     out = {}
     for o in store.orders:
-        if o.get("status") not in ("Offen", "Druckt") or not o.get("spool_uid") or o.get("booked"):
+        parts = [(u, g) for u, g in order_parts(o) if u]
+        if o.get("status") not in ("Offen", "Druckt") or not parts or o.get("booked"):
             continue
-        need = o.get("grams", 0) * max(o.get("qty", 1), 1)
-        left[o["spool_uid"]] = left.get(o["spool_uid"], 0) - need
-        out[o["uid"]] = (left[o["spool_uid"]] >= 0, -left[o["spool_uid"]])
+        ok, miss = True, 0.0
+        for u, g in parts:
+            left[u] = left.get(u, 0) - g * max(o.get("qty", 1), 1)
+            if left[u] < 0:
+                ok, miss = False, miss - left[u]
+        out[o["uid"]] = (ok, miss)
     return out
 
 
@@ -1226,15 +1247,55 @@ def parse_slicer_files(path):
     return res
 
 
+def slicer_filaments(gcode="", info_xml=""):
+    """Verbrauch pro Filament/Farbe: [{"material", "color", "grams"}] – aus 3MF slice_info bzw. G-Code-Kopf."""
+    out = {}
+    for attrs in re.findall(r"<filament\b([^>]*)>", info_xml or ""):
+        a = dict(re.findall(r'(\w+)="([^"]*)"', attrs))
+        g = float(a.get("used_g") or 0)
+        if g <= 0:
+            continue
+        k = a.get("id") or str(len(out))
+        x = out.setdefault(k, {"material": a.get("type", ""), "color": a.get("color", "")[:7], "grams": 0.0})
+        x["grams"] += g
+    if not out and gcode:
+        m = re.search(r";\s*(?:total\s+)?filament used \[g\]\s*[=:]\s*([^\n]+)", gcode, re.I)
+        vals = [float(v) for v in re.findall(r"[\d.]+", m.group(1))] if m else []
+        cm = re.search(r";\s*(?:filament_colour|extruder_colour)\s*=\s*([^\n]+)", gcode, re.I)
+        cols = re.findall(r"#[0-9A-Fa-f]{6}", cm.group(1)) if cm else []
+        tm = re.search(r";\s*filament_type\s*=\s*([^\n]+)", gcode, re.I)
+        types = [t.strip() for t in re.split(r"[;,]", tm.group(1))] if tm else []
+        for i, g in enumerate(vals):
+            if g > 0:
+                out[str(i)] = {"material": types[i] if i < len(types) else "", "color": cols[i] if i < len(cols) else "", "grams": g}
+    lst = sorted(out.values(), key=lambda x: -x["grams"])
+    for x in lst:
+        x["grams"] = round(x["grams"], 1)
+    return lst if len(lst) > 1 else []
+
+
+def match_filaments(spools, filaments):
+    """Jeder Farbe aus der Slicer-Datei die passendste Rolle zuordnen (jede Rolle höchstens einmal)."""
+    used, out = set(), []
+    for f in filaments:
+        s = suggest_spool([x for x in spools if x.get("uid") not in used], f)
+        if s:
+            used.add(s.get("uid"))
+        out.append((s, f))
+    return out
+
+
 def parse_slicer_file(path):
     r = {}
     if path.lower().endswith(".3mf"):
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
             gc = [n for n in names if n.lower().endswith(".gcode")]
+            gtext = ""
             if gc:
                 with z.open(gc[0]) as f:
-                    r = parse_gcode_text(f.read().decode("utf-8", "ignore"))
+                    gtext = f.read().decode("utf-8", "ignore")
+                r = parse_gcode_text(gtext)
             info = next((n for n in names if n.lower().endswith("slice_info.config")), None)
             if info:
                 x = z.read(info).decode("utf-8", "ignore")
@@ -1250,6 +1311,9 @@ def parse_slicer_file(path):
                 m = re.search(r'<filament[^>]*color="(#[0-9A-Fa-f]{6})', x)
                 if m:
                     r.setdefault("color", m.group(1))
+            fil = slicer_filaments(gtext[:400000] + gtext[-400000:], z.read(info).decode("utf-8", "ignore") if info else "")
+            if fil:
+                r["filaments"] = fil
             if not gc and not info:
                 tris = [t for n in names if n.lower().endswith(".model") for t in model_tris(z.read(n).decode("utf-8", "ignore"))]
                 if tris:                       # Projekt-3MF ohne Druckdaten → aus dem Modell schätzen
@@ -1260,7 +1324,11 @@ def parse_slicer_file(path):
                                  "Bitte zuerst slicen und als G-Code bzw. „gesliced 3MF“ exportieren.")
     else:
         with open(path, "rb") as f:
-            r = parse_gcode_text(read_head_tail(f))
+            txt = read_head_tail(f)
+        r = parse_gcode_text(txt)
+        fil = slicer_filaments(txt)
+        if fil:
+            r["filaments"] = fil
 
     if "grams" not in r and r.get("length_mm"):           # Länge → Gramm umrechnen
         d = r.get("diameter", 1.75)
@@ -1401,6 +1469,60 @@ class Cloud:
         self._req("POST", "/rest/v1/filament_sync?on_conflict=user_id",
                   {"user_id": self.st["sb_uid"], "data": doc},
                   headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+    # --- Dateien an Aufträgen (Supabase Storage, Bucket „auftraege“, Ordner = eigene Benutzer-ID)
+    BUCKET = "auftraege"
+
+    def _raw(self, method, path, data=None, ctype="application/octet-stream", extra=None):
+        self.ensure()
+        h = {"apikey": self.st["sb_key"], "Authorization": "Bearer " + self.st["sb_access"], "Content-Type": ctype}
+        h.update(extra or {})
+        req = urllib.request.Request(self.st["sb_url"].rstrip("/") + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")
+            if e.code in (400, 404) and "ucket" in body:
+                raise RuntimeError("Der Datei-Speicher ist in Supabase noch nicht eingerichtet (SQL aus supabase_dateien.sql ausführen).")
+            if e.code == 413 or "too large" in body.lower():
+                raise RuntimeError("Datei ist zu groß (max. 50 MB).")
+            raise RuntimeError(f"Cloud-Fehler {e.code}: {body[:120]}")
+
+    def file_path(self, order_uid, name):
+        return f"{self.st['sb_uid']}/{order_uid}/{name}"
+
+    def upload(self, order_uid, local):
+        name = safe_filename(os.path.basename(local))
+        p = self.file_path(order_uid, name)
+        with open(local, "rb") as f:
+            data = f.read()
+        self._raw("POST", f"/storage/v1/object/{self.BUCKET}/{urllib.parse.quote(p)}", data, extra={"x-upsert": "true"})
+        return {"name": name, "path": p, "size": len(data), "date": today()}
+
+    def download(self, path):
+        return self._raw("GET", f"/storage/v1/object/authenticated/{self.BUCKET}/{urllib.parse.quote(path)}")
+
+    def remove(self, path):
+        self._raw("DELETE", f"/storage/v1/object/{self.BUCKET}", json.dumps({"prefixes": [path]}).encode(), "application/json")
+
+
+def open_path(p):
+    """Datei mit dem passenden Programm öffnen (3MF → Slicer)."""
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(p)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", p])
+        else:
+            subprocess.Popen(["xdg-open", p])
+    except Exception as e:
+        messagebox.showerror(APP_NAME, f"Datei konnte nicht geöffnet werden:\n{e}")
+
+
+def safe_filename(n):
+    n = re.sub(r"[^\w .()\-]", "_", n, flags=re.UNICODE).strip() or "Datei"
+    return n[-120:]
 
 
 def handy_link(settings):
@@ -2142,8 +2264,17 @@ class OrderDialog(Dialog):
         self.field("Farbwunsch / Spule", widget=self.cb)
         tf = ttk.Frame(self.body)
         ttk.Button(tf, text="Gramm & Zeit aus Slicer-Datei …", command=self.load_file).pack(side="left")
+        self.v_attach = tk.BooleanVar(value=True)
+        ttk.Checkbutton(tf, text="Datei am Auftrag speichern", variable=self.v_attach).pack(side="left", padx=(8, 0))
         self.field("", widget=tf)
         self.e_g = self.field("Filament pro Stück (g)", f"{o.get('grams', 0):g}".replace(".", ","), 10)
+        # weitere Farben / Rollen (mehrfarbige Drucke)
+        self.more_box = ttk.Frame(self.body)
+        self.more_rows = []
+        self.field("Weitere Farben / Rollen", widget=self.more_box)
+        ttk.Button(self.more_box, text="+ weitere Rolle", command=lambda: self.add_more()).grid(row=99, column=0, sticky="w", pady=(2, 0))
+        for x in o.get("more") or []:
+            self.add_more(x.get("spool_uid"), x.get("grams", 0))
         self.e_h = self.field("Druckzeit pro Stück", widget=DurationEntry(self.body, o.get("hours", 0), self.update_info))
         self.e_qty = self.field("Stückzahl", f"{o.get('qty', 1):g}", 10)
         pf = ttk.Frame(self.body)
@@ -2158,6 +2289,18 @@ class OrderDialog(Dialog):
         self.v_paid = tk.BooleanVar(value=bool(o.get("paid")))
         self.field("Bezahlt", widget=ttk.Checkbutton(self.body, text="Schon bezahlt", variable=self.v_paid))
         self.e_note = self.field("Notiz", o.get("note", ""), 36)
+        # Dateien am Auftrag (Cloud)
+        self.files = [dict(f) for f in o.get("files") or []]
+        self.files_add, self.files_del = [], []
+        ff = ttk.Frame(self.body)
+        self.lb_files = tk.Listbox(ff, width=34, height=3, activestyle="none")
+        self.lb_files.grid(row=0, column=0, rowspan=3, sticky="w")
+        ttk.Button(ff, text="Anhängen …", command=self.file_add).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        ttk.Button(ff, text="Öffnen", command=self.file_open).grid(row=1, column=1, sticky="ew", padx=(6, 0))
+        ttk.Button(ff, text="Entfernen", command=self.file_remove).grid(row=2, column=1, sticky="ew", padx=(6, 0))
+        self.lb_files.bind("<Double-1>", lambda e: self.file_open())
+        self.field("Dateien (Slicer, 3MF …)", widget=ff)
+        self.show_files()
         self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
         self.info.grid(row=self.row, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.row += 1
@@ -2171,6 +2314,106 @@ class OrderDialog(Dialog):
     def spool(self):
         i = self.cb.current()
         return self.spools[i - 1] if i > 0 else None
+
+    # --- weitere Rollen
+    def spool_names(self):
+        return ["(noch offen)"] + [f"{spool_label(x)} – {fmt_g(x['remaining_g'])}" for x in self.spools]
+
+    def add_more(self, uid=None, grams=0):
+        r = len(self.more_rows)
+        cb = ttk.Combobox(self.more_box, state="readonly", width=30, values=self.spool_names())
+        idx = next((i for i, x in enumerate(self.spools) if x.get("uid") == uid), -1)
+        if uid and idx < 0:
+            sp = self.store.by_uid(uid)
+            if sp:
+                self.spools.append(sp)
+                cb.config(values=self.spool_names())
+                idx = len(self.spools) - 1
+        cb.current(idx + 1)
+        var = tk.StringVar(value=f"{grams:g}".replace(".", ",") if grams else "")
+        e = ttk.Entry(self.more_box, textvariable=var, width=7)
+        lab = ttk.Label(self.more_box, text="g")
+        row = {"cb": cb, "var": var}
+        btn = ttk.Button(self.more_box, text="✕", width=3, command=lambda: self.del_more(row))
+        row["w"] = (cb, e, lab, btn)
+        for c, w in enumerate(row["w"]):
+            w.grid(row=r, column=c, sticky="w", padx=(0 if c == 0 else 4, 0), pady=1)
+        cb.bind("<<ComboboxSelected>>", self.update_info)
+        var.trace_add("write", self.update_info)
+        self.more_rows.append(row)
+        self.update_info()
+
+    def del_more(self, row):
+        for w in row["w"]:
+            w.destroy()
+        self.more_rows.remove(row)
+        for r, x in enumerate(self.more_rows):
+            for c, w in enumerate(x["w"]):
+                w.grid(row=r, column=c)
+        self.update_info()
+
+    def more_values(self):
+        out = []
+        for x in self.more_rows:
+            i = x["cb"].current()
+            sp = self.spools[i - 1] if i > 0 else None
+            g = num(x["var"].get(), 0) or 0
+            if sp or g:
+                out.append((sp, g))
+        return out
+
+    def set_filaments(self, fil):
+        """Mehrfarbige Slicer-Datei: Hauptfarbe oben, weitere Farben als zusätzliche Rollen."""
+        for row in list(self.more_rows):
+            self.del_more(row)
+        pairs = match_filaments([x for x in self.spools if x.get("remaining_g", 0) > 0], fil)
+        main, f0 = pairs[0]
+        if main in self.spools:
+            self.cb.current(self.spools.index(main) + 1)
+        self.e_g.var.set(f"{f0['grams']:.1f}".replace(".", ","))
+        for sp, f in pairs[1:]:
+            self.add_more(sp.get("uid") if sp else None, f["grams"])
+
+    # --- Dateien
+    def show_files(self):
+        self.lb_files.delete(0, "end")
+        for f in self.files:
+            self.lb_files.insert("end", f"☁ {f['name']}" if f.get("path") else f["name"])
+        for pth in self.files_add:
+            self.lb_files.insert("end", f"⇡ {os.path.basename(pth)} (wird beim Speichern hochgeladen)")
+
+    def file_add(self, path=None):
+        path = path or filedialog.askopenfilename(parent=self, title="Datei an den Auftrag hängen",
+                                                  initialdir=self.store.settings.get("watch_folder") or None)
+        if path and path not in self.files_add:
+            if os.path.getsize(path) > 50 * 1024 * 1024:
+                messagebox.showwarning(APP_NAME, "Die Datei ist größer als 50 MB – das passt nicht in den Cloud-Speicher.", parent=self)
+                return
+            self.files_add.append(path)
+            self.show_files()
+
+    def file_sel(self):
+        sel = self.lb_files.curselection()
+        return sel[0] if sel else None
+
+    def file_open(self):
+        i = self.file_sel()
+        if i is None:
+            return
+        if i >= len(self.files):
+            open_path(self.files_add[i - len(self.files)])
+            return
+        self.app.order_file_open(self.files[i], parent=self)
+
+    def file_remove(self):
+        i = self.file_sel()
+        if i is None:
+            return
+        if i >= len(self.files):
+            self.files_add.pop(i - len(self.files))
+        elif messagebox.askyesno(APP_NAME, f"„{self.files[i]['name']}“ vom Auftrag entfernen?", parent=self):
+            self.files_del.append(self.files.pop(i))
+        self.show_files()
 
     def load_file(self):
         p = filedialog.askopenfilename(parent=self, title="Slicer-Datei wählen",
@@ -2211,10 +2454,14 @@ class OrderDialog(Dialog):
                                 "Gerechnet mit 15 % Füllung und 3 Wänden – genauer wird's mit einer geslicten 3MF.", parent=self)
         if not self.e_name.var.get().strip() and info.get("name"):
             self.e_name.var.set(info.get("name", ""))
-        if self.cb.current() <= 0:
+        if info.get("filaments") and len(infos) == 1:
+            self.set_filaments(info["filaments"])
+        elif self.cb.current() <= 0:
             s = suggest_spool(self.spools, info)
             if s in self.spools:
                 self.cb.current(self.spools.index(s) + 1)
+        if self.v_attach.get():
+            self.file_add(p)
         self.update_info()
 
     def load_link(self):
@@ -2269,7 +2516,8 @@ class OrderDialog(Dialog):
                                           "Bitte selbst eintragen oder die 3MF-Datei laden.", parent=self)
 
     def calc(self):
-        return sale_price(self.store.settings, self.spool(), num(self.e_g.var.get(), 0) or 0, self.e_h.hours())
+        return sale_price(self.store.settings, self.spool(), num(self.e_g.var.get(), 0) or 0, self.e_h.hours(),
+                          self.more_values() if hasattr(self, "more_rows") else ())
 
     def suggest_price(self):
         c = self.calc()
@@ -2281,15 +2529,19 @@ class OrderDialog(Dialog):
         sp, g, qty = self.spool(), num(self.e_g.var.get(), 0) or 0, max(num(self.e_qty.var.get(), 1) or 1, 1)
         c = self.calc()
         lines = []
-        if sp:
-            other = sum(o.get("grams", 0) * max(o.get("qty", 1), 1) for o in self.store.orders
-                        if o.get("spool_uid") == sp["uid"] and o is not self.order and o.get("status") in ("Offen", "Druckt"))
-            left = sp.get("remaining_g", 0) - other - g * qty
-            lines.append(("✓ Farbe da – " if left >= 0 else "⚠ Reicht nicht – ") +
-                         f"braucht {fmt_g(g * qty)}, auf der Spule {fmt_g(sp.get('remaining_g', 0))}" +
+        for k, (sp_, g_) in enumerate([(sp, g)] + (self.more_values() if hasattr(self, "more_rows") else [])):
+            if not sp_:
+                continue
+            other = sum(gg * max(o.get("qty", 1), 1) for o in self.store.orders
+                        if o is not self.order and o.get("status") in ("Offen", "Druckt") and not o.get("booked")
+                        for uu, gg in order_parts(o) if uu == sp_["uid"])
+            left = sp_.get("remaining_g", 0) - other - g_ * qty
+            lines.append(("✓ " if left >= 0 else "⚠ ") + (f"{sp_.get('color_name') or spool_label(sp_)}: " if k or self.more_rows else "") +
+                         ("Farbe da – " if left >= 0 else "Reicht nicht – ") +
+                         f"braucht {fmt_g(g_ * qty)}, auf der Spule {fmt_g(sp_.get('remaining_g', 0))}" +
                          (f", andere Aufträge {fmt_g(other)}" if other else "") +
                          ("" if left >= 0 else f" → fehlen {fmt_g(-left)}"))
-        else:
+        if not lines:
             lines.append("Noch keine Spule gewählt – dann wird mit 20 €/kg gerechnet.")
         lines.append(f"Kosten pro Stück: Filament {fmt_eur(c['material'])} · Strom {fmt_eur(c['power'])} · "
                      f"Druckstunden {fmt_eur(c['machine'])} → {fmt_eur(c['cost'])}")
@@ -2307,7 +2559,9 @@ class OrderDialog(Dialog):
                        "spool_uid": sp["uid"] if sp else "", "grams": num(self.e_g.var.get(), 0) or 0,
                        "hours": self.e_h.hours(), "qty": max(int(num(self.e_qty.var.get(), 1) or 1), 1),
                        "price": num(self.v_price.get(), 0) or 0, "status": self.c_status.get(),
-                       "paid": self.v_paid.get(), "note": self.e_note.var.get().strip(), "link": self.v_link.get().strip()}
+                       "paid": self.v_paid.get(), "note": self.e_note.var.get().strip(), "link": self.v_link.get().strip(),
+                       "more": [{"spool_uid": s_["uid"] if s_ else "", "grams": g_} for s_, g_ in self.more_values()],
+                       "files": self.files, "_files_add": list(self.files_add), "_files_del": list(self.files_del)}
         self.destroy()
 
 
@@ -3479,10 +3733,12 @@ class App(tk.Tk):
     def order_add(self):
         r = OrderDialog(self).show()
         if r:
+            add, rem = r.pop("_files_add", []), r.pop("_files_del", [])
             r.update(uid=new_uid(), t=now_ms(), created=today())
             self.store.orders.append(r)
             self.persist()
             self.set_status(f"Auftrag „{r['name'] or r['customer']}“ angelegt.")
+            self.order_files_sync(r, add, rem)
 
     def order_edit(self):
         o = self.order_sel()
@@ -3490,8 +3746,10 @@ class App(tk.Tk):
             old = o.get("status")
             r = OrderDialog(self, o).show()
             if r:
+                add, rem = r.pop("_files_add", []), r.pop("_files_del", [])
                 o.update(r)
                 self.persist()
+                self.order_files_sync(o, add, rem)
                 if old != "Fertig" and o["status"] == "Fertig":
                     self.order_finished(o)
 
@@ -3510,6 +3768,23 @@ class App(tk.Tk):
         self.set_status(f"„{o['name'] or o['customer']}“ → {o['status']}")
 
     def order_finished(self, o):
+        parts = [(self.store.by_uid(u), g) for u, g in order_parts(o)]
+        parts = [(s_, g) for s_, g in parts if s_ and g > 0]
+        if len(parts) > 1 and not o.get("booked"):          # mehrfarbig: alle Rollen auf einmal abbuchen
+            qty = max(o.get("qty", 1), 1)
+            txt = "\n".join(f"  • {fmt_g(g * qty)} von {spool_label(s_)}" for s_, g in parts)
+            if not messagebox.askyesno(APP_NAME, f"„{o['name']}“ ist fertig.\nFilament jetzt abbuchen?\n\n{txt}"):
+                return
+            st = self.store.settings
+            for k, (s_, g) in enumerate(parts):
+                h = o.get("hours", 0) * qty if k == 0 else 0          # Zeit/Strom nur einmal rechnen
+                self.book({"spool": s_, "name": f"{o['name']} für {o['customer']}".strip(), "grams": g * qty, "hours": h,
+                           "cost_material": round(g * qty * price_per_g(s_), 4),
+                           "cost_power": round(h * st.get("printer_watts", 120) / 1000 * st.get("power_price_kwh", 0.35), 4),
+                           "cost_machine": round(h * machine_rate(st), 4), "failed": False, "pct": 100, "file": ""})
+            o["booked"] = True
+            self.persist()
+            return
         sp = self.store.by_uid(o.get("spool_uid"))
         if not (sp and o.get("grams")) or o.get("booked"):
             return
@@ -3521,6 +3796,75 @@ class App(tk.Tk):
             if r:
                 o["booked"] = True
                 self.book(r)
+
+    # --- Dateien am Auftrag
+    def order_files_sync(self, o, add, rem):
+        if not add and not rem:
+            return
+        st = self.store.settings
+        if not st.get("sb_refresh"):
+            folder = os.path.join(data_dir(), "Auftragsdateien", o["uid"])
+            os.makedirs(folder, exist_ok=True)
+            for pth in add:
+                dest = os.path.join(folder, safe_filename(os.path.basename(pth)))
+                shutil.copy2(pth, dest)
+                o.setdefault("files", []).append({"name": os.path.basename(dest), "local": dest, "size": os.path.getsize(dest), "date": today()})
+            self.persist()
+            self.set_status("Dateien nur auf diesem PC gespeichert – für Handy & PC bitte unter Einstellungen in der Cloud anmelden.")
+            return
+        self.set_status(f"Lade {len(add)} Datei(en) in die Cloud …" if add else "Entferne Datei …")
+
+        def run():
+            cl, done, errs = Cloud(st), [], []
+            for f in rem:
+                try:
+                    if f.get("path"):
+                        cl.remove(f["path"])
+                except Exception as e:
+                    errs.append(str(e))
+            for pth in add:
+                try:
+                    done.append(cl.upload(o["uid"], pth))
+                except Exception as e:
+                    errs.append(f"{os.path.basename(pth)}: {e}")
+            self.call_main(fin, done, errs)
+
+        def fin(done, errs):
+            files = o.setdefault("files", [])
+            for f in done:
+                files[:] = [x for x in files if x.get("name") != f["name"]] + [f]
+            self.persist()
+            if errs:
+                messagebox.showwarning(APP_NAME, "Nicht alles hat geklappt:\n" + "\n".join(errs[:5]))
+            else:
+                self.set_status(f"{len(done)} Datei(en) am Auftrag gespeichert." if done else "Datei entfernt.")
+        threading.Thread(target=run, daemon=True).start()
+
+    def order_file_open(self, f, parent=None):
+        if f.get("local") and os.path.exists(f["local"]):
+            open_path(f["local"])
+            return
+        if not f.get("path"):
+            messagebox.showinfo(APP_NAME, "Diese Datei liegt nicht in der Cloud.", parent=parent)
+            return
+        folder = os.path.join(data_dir(), "Auftragsdateien", f["path"].split("/")[1] if "/" in f["path"] else "x")
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, safe_filename(f["name"]))
+        if os.path.exists(dest) and os.path.getsize(dest) == f.get("size", -1):
+            open_path(dest)
+            return
+        self.set_status(f"Lade „{f['name']}“ …")
+
+        def run():
+            try:
+                data = Cloud(self.store.settings).download(f["path"])
+                with open(dest, "wb") as fh:
+                    fh.write(data)
+                self.call_main(lambda: (open_path(dest), self.set_status(f"„{f['name']}“ geöffnet.")))
+            except Exception as e:
+                msg = str(e)
+                self.call_main(lambda: messagebox.showerror(APP_NAME, f"Datei konnte nicht geladen werden:\n{msg}"))
+        threading.Thread(target=run, daemon=True).start()
 
     def order_paid(self):
         o = self.order_sel()
