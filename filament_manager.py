@@ -40,7 +40,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.29"
+APP_VERSION = "4.30"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -71,6 +71,7 @@ DEFAULT_SETTINGS = {
     "ha_token": "",
     "ac_token": "",            # Anycubic-Cloud (aus Anycubic Slicer Next) – bleibt nur auf diesem PC
     "ac_printer": 0,
+    "ac_phone_jobs": True,     # Druckaufträge vom Handy annehmen und starten
     "ha_auto_sync": False,
     "custom_brands": [],
     "min_stock": [],
@@ -103,6 +104,8 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.30": ["Drucken vom Handy: in der Handy-App „🖨 Jetzt drucken“ (am Auftrag) oder „Datei drucken …“ – das PC-Programm startet den Druck",
+             "Abschaltbar unter Einstellungen → 3D-Drucker („Druckaufträge vom Handy annehmen“)"],
     "4.29": ["Drucke direkt starten: geslicte Datei (G-Code oder geslicte 3MF) über die Anycubic-Cloud an den Kobra 4 schicken – "
              "bei Aufträgen „🖨 Drucken …“, unter Planen „🖨 Druck starten …“; jede Farbe bekommt automatisch ihr ACE-Fach",
              "Einmalig unter Einstellungen → „3D-Drucker“ die Anmeldung aus dem Anycubic Slicer übernehmen"],
@@ -300,6 +303,8 @@ def merge_docs(a, b):
     queue.sort(key=lambda q: (q.get("t", 0), q.get("uid", "")))
     orders = merge_list(a.get("orders", []), b.get("orders", []))
     orders.sort(key=lambda o: (o.get("t", 0), o.get("uid", "")))
+    jobs = merge_list(a.get("jobs", []), b.get("jobs", []))
+    jobs.sort(key=lambda o: (o.get("t", 0), o.get("uid", "")))
     newer = a if a.get("extra_mtime", 0) >= b.get("extra_mtime", 0) else b
     # doppelte Spulen-Nummern (auf zwei Geräten gleichzeitig angelegt) eindeutig machen
     spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
@@ -314,7 +319,7 @@ def merge_docs(a, b):
         used.add(r.get("id"))
     spools.sort(key=lambda r: (r.get("id", 0), r.get("uid", "")))
     history.sort(key=lambda h: (-h.get("t", 0), h.get("uid", "")))
-    return {"v": 1, "spools": spools, "history": history, "queue": queue, "orders": orders, "deleted": deleted,
+    return {"v": 1, "spools": spools, "history": history, "queue": queue, "orders": orders, "jobs": jobs, "deleted": deleted,
             "memory": copy.deepcopy(newer.get("memory", {})), "custom_brands": list(newer.get("custom_brands", [])),
             "min_stock": copy.deepcopy(newer.get("min_stock", [])),
             "fach_off": list(newer["fach_off"] if "fach_off" in newer else
@@ -473,6 +478,7 @@ class Store:
     def __init__(self, path):
         self.path = path
         self.spools, self.history, self.handled, self.queue, self.orders = [], [], [], [], []
+        self.jobs = []                      # Druckaufträge (vom Handy)
         self.deleted, self.extra_mtime = {}, 0
         self.settings = copy.deepcopy(DEFAULT_SETTINGS)
         self.next_id = 1
@@ -488,6 +494,7 @@ class Store:
                 self.history = d.get("history", [])
                 self.queue = d.get("queue", [])
                 self.orders = d.get("orders", [])
+                self.jobs = d.get("jobs", [])
                 self.handled = d.get("handled_files", [])
                 self.deleted = d.get("deleted", {})
                 self.extra_mtime = d.get("extra_mtime", 0)
@@ -544,12 +551,12 @@ class Store:
                            cfg_export(self.settings)], sort_keys=True)
 
     def snapshot(self):
-        self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue + self.orders}
+        self._snap = {r["uid"]: _rec_hash(r) for r in self.spools + self.history + self.queue + self.orders + self.jobs}
         self._snap_extra = self._extra()
 
     def stamp(self):
         t, seen = now_ms(), set()
-        for r in self.spools + self.history + self.queue + self.orders:
+        for r in self.spools + self.history + self.queue + self.orders + self.jobs:
             r.setdefault("uid", new_uid())
             seen.add(r["uid"])
             if self._snap.get(r["uid"]) != _rec_hash(r):
@@ -576,7 +583,7 @@ class Store:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"spools": self.spools, "history": self.history, "queue": self.queue, "orders": self.orders,
-                       "handled_files": self.handled[-500:],
+                       "jobs": self.jobs, "handled_files": self.handled[-500:],
                        "deleted": self.deleted, "extra_mtime": self.extra_mtime,
                        "settings": self.settings, "next_id": self.next_id}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
@@ -584,7 +591,7 @@ class Store:
     # --- Sync-Dokument
     def doc(self):
         return copy.deepcopy({"v": 1, "spools": self.spools, "history": self.history, "queue": self.queue,
-                              "orders": self.orders, "deleted": self.deleted,
+                              "orders": self.orders, "jobs": self.jobs, "deleted": self.deleted,
                               "memory": self.settings.get("memory", {}),
                               "custom_brands": self.settings.get("custom_brands", []),
                               "min_stock": self.settings.get("min_stock", []),
@@ -597,6 +604,7 @@ class Store:
     def apply_doc(self, d):
         self.spools, self.history, self.queue = d["spools"], d["history"], d.get("queue", [])
         self.orders = d.get("orders", [])
+        self.jobs = d.get("jobs", [])
         self.deleted, self.extra_mtime = d.get("deleted", {}), d.get("extra_mtime", 0)
         self.settings["memory"] = d.get("memory", {})
         self.settings["custom_brands"] = d.get("custom_brands", [])
@@ -2930,6 +2938,7 @@ class App(tk.Tk):
             if json.dumps(final, sort_keys=True) != json.dumps(merged, sort_keys=True):
                 self.schedule_sync(1000)
             self.set_sync_status(f"✓ Synchronisiert um {datetime.now():%H:%M:%S}")
+            self.after(200, self.process_jobs)
         self.store.write()
         if st.get("sync_enabled"):
             if getattr(self, "_poll_job", None):
@@ -3993,6 +4002,75 @@ class App(tk.Tk):
         self.set_status(f"🖨 Druck „{r['file']}“ an {r['printer']} geschickt.")
         messagebox.showinfo(APP_NAME, f"Der Druck wurde an {r['printer']} geschickt. 🦆\n\n"
                                       "Das Filament buchst du wie gewohnt ab, wenn der Druck fertig ist.")
+
+    def process_jobs(self):
+        """Druckaufträge vom Handy abarbeiten: Datei aus der Cloud holen, ACE-Fächer zuordnen, Druck starten."""
+        st = self.store.settings
+        t, changed = now_ms(), False
+        for j in self.store.jobs:                       # hängengebliebene Starts (Programm war zu)
+            if j.get("status") == "läuft" and not getattr(self, "_job_running", False) and t - j.get("t", 0) > 15 * 60 * 1000:
+                j["status"], j["msg"], changed = "fehler", "Start wurde unterbrochen – bitte am Drucker prüfen und ggf. neu senden.", True
+        old = [j for j in self.store.jobs if j.get("status") not in ("wartet", "läuft") and t - j.get("t", 0) > 14 * 86400000]
+        if old:
+            self.store.jobs[:] = [j for j in self.store.jobs if j not in old]
+            changed = True
+        if changed:
+            self.persist()
+        waiting = [j for j in self.store.jobs if j.get("status") == "wartet"]
+        if not waiting or getattr(self, "_job_running", False):
+            return
+        j = waiting[0]
+
+        def finish(status, msg):
+            j["status"], j["msg"], j["done"] = status, msg, now_ms()
+            o = next((x for x in self.store.orders if x.get("uid") == j.get("order_uid")), None)
+            if status == "gestartet" and o is not None and o.get("status") in ("Angebot", "Offen"):
+                o["status"] = "Druckt"
+            self.persist()
+            self._job_running = False
+            self.set_status(f"🖨 Handy-Druck „{j.get('name', '')}“: {msg}")
+            if status == "gestartet" and st.get("duck_enabled", True) and hasattr(self, "duck"):
+                try:
+                    self.duck.say(f"Druck vom Handy gestartet: {j.get('name', '')} 🖨")
+                except Exception:
+                    pass
+            self.after(500, self.process_jobs)
+
+        if not st.get("ac_phone_jobs", True):
+            return finish("fehler", "Am PC ist „Druckaufträge vom Handy annehmen“ ausgeschaltet.")
+        if now_ms() - j.get("t", 0) > 30 * 60 * 1000:
+            return finish("abgelaufen", "Nicht gestartet – der Auftrag war älter als 30 Minuten (PC war aus?). Bitte neu senden.")
+        if not drucker.available() or not st.get("ac_token"):
+            return finish("fehler", "Am PC ist das Drucken noch nicht eingerichtet (Einstellungen → 3D-Drucker).")
+        if not (j.get("file") or {}).get("path"):
+            return finish("fehler", "Keine Datei in der Cloud gefunden.")
+        self._job_running = True
+        j["status"], j["msg"] = "läuft", "PC startet den Druck …"
+        self.persist()
+        token, want = st.get("ac_token"), j.get("printer_id") or st.get("ac_printer")
+
+        def run():
+            try:
+                folder = os.path.join(data_dir(), "Auftragsdateien", "druck")
+                os.makedirs(folder, exist_ok=True)
+                dest = os.path.join(folder, safe_filename(j["file"]["name"]))
+                with open(dest, "wb") as fh:
+                    fh.write(Cloud(st).download(j["file"]["path"]))
+                name, data = drucker.prepare(dest)
+                mats = drucker.materials(data)
+                d = drucker.Drucker(token)
+                ps = d.printers()
+                p = next((x for x in ps if x["id"] == want), None) or next((x for x in ps if x["online"]), None)
+                if not p:
+                    raise RuntimeError("Kein Drucker online.")
+                slots = j.get("slots") or (drucker.auto_slots(mats, p["ace"]) if mats else None)
+                d.start(p["id"], name, data, slots)
+                txt = f"gestartet auf {p['name']}" + (" – ACE " + ", ".join(str(x + 1) for x in slots) if slots else "")
+                self.call_main(lambda: finish("gestartet", txt))
+            except Exception as e:
+                msg = str(e) or e.__class__.__name__
+                self.call_main(lambda: finish("fehler", msg))
+        threading.Thread(target=run, daemon=True).start()
 
     def order_print(self):
         o = self.order_sel()
@@ -5744,6 +5822,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             threading.Thread(target=run, daemon=True).start()
         ttk.Button(af, text="Aus Anycubic Slicer übernehmen", command=take_token).pack(side="left")
         ttk.Button(af, text="Verbindung testen", command=test_printer).pack(side="left", padx=6)
+        check("Druckaufträge vom Handy annehmen und starten", "ac_phone_jobs")
         note("Damit startest du geslicte Dateien direkt aus dem Programm (Aufträge → „🖨 Drucken …“, Planen → „🖨 Druck starten …“).\n"
              "Das Programm meldet sich dafür wie der Anycubic Slicer an. Das Token bleibt nur auf diesem PC.")
 

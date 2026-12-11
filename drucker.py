@@ -78,6 +78,29 @@ def materials(data):
     return out
 
 
+def _dist(a, b):
+    try:
+        a, b = a.lstrip("#"), b.lstrip("#")
+        return sum((int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) ** 2 for i in (0, 2, 4)) ** 0.5
+    except Exception:
+        return 999
+
+
+def auto_slots(mats, ace):
+    """Jeder Farbe der Datei das passendste geladene ACE-Fach geben (Farbe + Material), jedes Fach nur einmal."""
+    used, out = set(), []
+    for i, m in enumerate(mats):
+        cand = [a for a in ace if a.get("loaded") and a["index"] not in used]
+        if not cand:
+            out.append(min(i, 3))
+            continue
+        a = min(cand, key=lambda a: _dist(a.get("color", ""), m.get("color", "")) +
+                (0 if (a.get("material") or "").upper().startswith((m.get("material") or "?").upper()) else 60))
+        used.add(a["index"])
+        out.append(a["index"])
+    return out
+
+
 class Drucker:
     def __init__(self, token):
         if not token:

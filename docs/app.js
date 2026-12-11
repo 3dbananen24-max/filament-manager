@@ -46,6 +46,8 @@ function mergeDocs(a, b) {
   const history = mergeList(a.history, b.history);
   const queue = mergeList(a.queue, b.queue);
   const orders = mergeList(a.orders, b.orders);
+  const jobs = mergeList(a.jobs, b.jobs);
+  jobs.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   orders.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   queue.sort((x, y) => ((x.t || 0) - (y.t || 0)) || ((x.uid || "") < (y.uid || "") ? -1 : (x.uid || "") > (y.uid || "") ? 1 : 0));
   const newer = (a.extra_mtime || 0) >= (b.extra_mtime || 0) ? a : b;
@@ -62,7 +64,7 @@ function mergeDocs(a, b) {
   }
   spools.sort((x, y) => cmp(x.id || 0, y.id || 0) || cmp(x.uid || "", y.uid || ""));
   history.sort((x, y) => cmp(-(x.t || 0), -(y.t || 0)) || cmp(x.uid || "", y.uid || ""));
-  return { v: 1, spools, history, queue, orders, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
+  return { v: 1, spools, history, queue, orders, jobs, deleted, memory: clone(newer.memory || {}), custom_brands: [...(newer.custom_brands || [])],
     min_stock: clone(newer.min_stock || []), fach_off: [...(newer.fach_off || (newer === a ? b : a).fach_off || ["A3", "B3", "C3", "D3"])],
     kallax_layout: newer.kallax_layout || (newer === a ? b : a).kallax_layout || "quer",
     inv: clone((newer.inv && Object.keys(newer.inv).length ? newer.inv : null) || (newer === a ? b : a).inv || {}),
@@ -77,7 +79,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.28";
+const APP_VERSION = "4.30";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -91,13 +93,13 @@ let ui = { view: "lager", filter: "alle", q: "", rq: "", fach: null };
 const extraHash = () => stable([doc.memory || {}, doc.custom_brands || [], doc.min_stock || [], doc.fach_off || [], doc.kallax_layout || "quer", doc.inv || {}, doc.cfg || {}]);
 function takeSnap() {
   snap = {};
-  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) snap[r.uid] = recHash(r);
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || []), ...(doc.jobs || [])]) snap[r.uid] = recHash(r);
   snapExtra = extraHash();
 }
 function commit() {           // nach jeder Änderung: Zeitstempel setzen, speichern, syncen
   recompute(doc);
   const t = nowMs(), seen = new Set();
-  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || [])]) {
+  for (const r of [...doc.spools, ...doc.history, ...(doc.queue || []), ...(doc.orders || []), ...(doc.jobs || [])]) {
     if (!r.uid) r.uid = newUid();
     seen.add(r.uid);
     if (snap[r.uid] !== recHash(r)) r.mtime = t;
@@ -338,7 +340,7 @@ function render() {
   const low = sp.filter((s) => s.remaining_g > 0 && s.remaining_g < settings.low).length;
   $("#hTotal").textContent = fmtG(total);
   $("#hSub").textContent = `${sp.length} Spulen` + (sealed ? ` · ${sealed} eingeschweißt` : "") + (low ? ` · ${low} fast leer` : "");
-  renderList(); renderRegal(); renderPlan(); renderOrders(); renderHist(); renderStats(); renderMore();
+  renderList(); renderRegal(); renderPlan(); renderOrders(); renderJobs(); renderHist(); renderStats(); renderMore();
   pushWidget();
 }
 
@@ -1020,7 +1022,7 @@ async function storeReq(method, path, body, type = "application/octet-stream", e
 }
 const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
 async function fileUpload(orderUid, file) {
-  const name = safeName(file.name), path = `${auth.uid}/${orderUid}/${name}`;
+  const name = safeName(file.name), path = orderUid === "druck" ? `${auth.uid}/druck/${newUid()}/${name}` : `${auth.uid}/${orderUid}/${name}`;
   await storeReq("POST", `/storage/v1/object/${BUCKET}/${encPath(path)}`, file, file.type || "application/octet-stream", { "x-upsert": "true" });
   return { name, path, size: file.size, date: today() };
 }
@@ -1039,6 +1041,31 @@ async function fileOpen(f) {
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   } catch (e) { toast(e.message); }
 }
+// ---- Drucken vom Handy: Auftrag an das PC-Programm, das den Druck über die Anycubic-Cloud startet
+const PRINTABLE = /\.(gcode|gco|3mf)$/i;
+function sendPrint(name, file, orderUid = "") {
+  if (!confirm(`„${name}“ jetzt drucken?\n\nDas PC-Programm startet den Druck (es muss laufen und das Drucken muss dort eingerichtet sein).\n\nIst die Druckplatte frei und sauber?`)) return;
+  (doc.jobs ||= []).push({ uid: newUid(), t: nowMs(), name, order_uid: orderUid, file: { name: file.name, path: file.path }, status: "wartet", msg: "wartet auf den PC …", by: "Handy" });
+  commit(); toast("🖨 Druckauftrag gesendet – der PC startet ihn gleich");
+}
+async function printLocalFile(f) {
+  if (!PRINTABLE.test(f.name)) return toast("Bitte eine geslicte Datei wählen (.gcode oder geslicte .3mf)");
+  if (f.size > 50 * 1024 * 1024) return toast("Datei ist größer als 50 MB");
+  toast("Lade Datei hoch …");
+  try { const m = await fileUpload("druck", f); sendPrint(f.name.replace(/\.(gcode|3mf)$/i, ""), m); }
+  catch (e) { alert(e.message); }
+}
+const JOB_ICON = { wartet: "⏳", "läuft": "🔄", gestartet: "✅", fehler: "⚠️", abgelaufen: "⌛" };
+function renderJobs() {
+  const el = $("#jobs"); if (!el) return;
+  const list = [...(doc.jobs || [])].sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, 5);
+  el.innerHTML = list.length ? list.map((j) => {
+    const d = new Date(j.t || 0);
+    return `<div class="row" style="padding:8px 0"><div>${JOB_ICON[j.status] || "•"} <b>${esc(j.name || j.file?.name || "Druck")}</b><br><small class="${j.status === "fehler" || j.status === "abgelaufen" ? "bad" : "m"}">${esc(j.msg || j.status)}</small></div>
+      <div class="x"><small class="m">${d.getDate()}.${d.getMonth() + 1}. ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}</small>${j.status === "wartet" ? `<br><button class="btn mini" data-jdel="${esc(j.uid)}">Abbrechen</button>` : ""}</div></div>`;
+  }).join("") : `<div class="m" style="font-size:13px;margin-top:4px">Geslicte Dateien (G-Code / geslicte 3MF) kannst du von hier drucken – dein PC-Programm startet sie über die Anycubic-Cloud.</div>`;
+}
+
 async function filesSync(o, add, rem) {
   if (!add.length && !rem.length) return;
   const errs = [];
@@ -1089,7 +1116,7 @@ function renderOrders() {
     else if (!s && ["Offen", "Druckt"].includes(o.status)) chk = `<span class="bad">Spule fehlt</span>`;
     else if (o.booked) chk = `<span class="good">✓ gebucht</span>`;
     return `<div class="row" data-oid="${esc(o.uid)}"${o.status === "Abgeholt" ? ' style="opacity:.6"' : ""}><span class="dot" style="width:26px;height:26px;border-width:2px;background:${esc(s ? s.color : "#888")}"></span>
-      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.more || []).length ? ` · 🎨 ${o.more.length + 1} Farben` : ""}${(o.files || []).length ? ` · 📎 ${o.files.length}` : ""}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
+      <div><b>${esc(o.customer || "(ohne Name)")}</b> <span class="ost">${esc(o.status || "Offen")}</span><br><small class="m">${esc(o.name || "")}${q > 1 ? ` · ${q} Stk.` : ""}${(o.more || []).length ? ` · 🎨 ${o.more.length + 1} Farben` : ""}${(o.files || []).length ? ` · 📎 ${o.files.length}` : ""}${(() => { const j = [...(doc.jobs || [])].reverse().find((x) => x.order_uid === o.uid); return j ? ` · ${JOB_ICON[j.status] || ""} ${esc(j.status === "gestartet" ? "Druck gestartet" : j.status)}` : ""; })()}${(o.extras || []).length ? ` + ${o.extras.length} weitere${o.extras.length > 1 ? "" : "s"} Teil${o.extras.length > 1 ? "e" : ""}` : ""}${s ? " · " + esc(s.color_name || s.material || "") : ""}</small><br><small>${chk}</small></div>
       <div class="x">${orderTotal(o) ? `<b>${fmtEur(orderTotal(o))}</b><br>` : ""}${isOffer(o) ? `<small class="m">${o.offer_no ? esc(o.offer_no) : "Angebot"}</small>` : `<small class="${o.paid ? "good" : "bad"}">${o.paid ? "✓ bezahlt" : "offen"}</small>`}${o.invoice_no ? `<br><small class="m">RE ${esc(o.invoice_no)}</small>` : ""}</div></div>`;
   }).join("") : `<div class="m" style="margin-top:8px">${(doc.orders || []).length ? "Alle Aufträge sind abgeholt." : "Noch keine Aufträge. Mit „+ Auftrag“ eintragen, wer was bestellt hat – daraus wird mit einem Tipp die Rechnung."}</div>`;
   const run = (doc.orders || []).filter((o) => !["Abgeholt", "Angebot"].includes(o.status)).length, offers = (doc.orders || []).filter(isOffer).length;
@@ -1174,6 +1201,7 @@ function orderSheet(o, preset = {}) {
       <label class="check" style="font-size:14px;margin-top:6px"><input type="checkbox" id="oAtt" checked> Gelesene Slicer-Dateien automatisch anhängen</label></div>
     <div class="info" id="oI"></div>
     <div class="acts">${isNew ? `<button class="btn" data-a="x">Abbrechen</button>` : `<button class="btn del" data-a="del">Löschen</button>`}<button class="btn pri" data-a="ok">Speichern</button>
+    ${(cur.files || []).some((f) => f.path && PRINTABLE.test(f.name)) ? `<button class="btn wide" data-a="print" style="background:#1d4ed8;color:#fff">🖨 Jetzt drucken</button>` : ""}
     <button class="btn wide" data-a="offer">📄 Angebot ${cur.offer_no ? "ansehen (" + esc(cur.offer_no) + ")" : "erstellen"}</button>
     ${cur.status === "Angebot" && !isNew ? `<button class="btn wide" data-a="yes" style="background:#15803d;color:#fff">✓ Zugesagt – zum Auftrag machen</button>` : ""}
     ${isNew || cur.status === "Angebot" ? "" : `<button class="btn wide" data-a="inv">🧾 Rechnung ${cur.invoice_no ? "ansehen (" + esc(cur.invoice_no) + ")" : "erstellen"}</button>`}</div>`);
@@ -1303,6 +1331,7 @@ function orderSheet(o, preset = {}) {
     closeSheet(); commit();
     if (a === "inv") return invoiceOpen(t);
     if (a === "offer") return invoiceOpen(t, "Angebot");
+    if (a === "print") { const f = [...(t.files || [])].reverse().find((x) => x.path && PRINTABLE.test(x.name)); if (f) sendPrint(t.name || f.name, f, t.uid); return; }
     if (a === "yes") { t.status = "Offen"; commit(); toast("Zugesagt – jetzt ein Auftrag 👍"); return orderSheet(t); }
     toast(isNew ? (t.status === "Angebot" ? "Angebot angelegt" : "Auftrag angelegt") : "Gespeichert");
     if (old !== "Fertig" && t.status === "Fertig") orderFinished(t);
@@ -1651,6 +1680,10 @@ function pickProfile(info, title = "Druckprofil wählen") {
 }
 $("#pShare").addEventListener("click", () => ui.invOrder && invoiceShare(ui.invOrder, ui.invKind));
 $("#oAdd").addEventListener("click", () => orderSheet(null));
+$("#jFile").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) printLocalFile(f); });
+$("#jFile").closest("label").addEventListener("click", (e) => { if (apkOld()) { e.preventDefault(); alert("Für die Dateiauswahl brauchst du die neue Android-App."); } });
+$("#jobs").addEventListener("click", (e) => { const b = e.target.closest("[data-jdel]"); if (!b) return; const j = (doc.jobs || []).find((x) => x.uid === b.dataset.jdel);
+  if (j && j.status === "wartet" && confirm("Druckauftrag abbrechen?")) { j.status = "fehler"; j.msg = "Vom Handy abgebrochen"; commit(); } });
 $("#oOffer").addEventListener("click", () => orderSheet(null, { status: "Angebot" }));
 $("#oDone").addEventListener("change", (e) => { ui.showDone = e.target.checked; renderOrders(); });
 $("#orders").addEventListener("click", (e) => { const r = e.target.closest("[data-oid]"); if (r) { const o = (doc.orders || []).find((x) => x.uid === r.dataset.oid); if (o) orderSheet(o); } });
