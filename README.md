@@ -54,6 +54,10 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 - **Hell / Dunkel** mit druck.ente-Logo im Kopf und als Wasserzeichen in der Spulenliste
 - **Home Assistant**: `sensor.filament_gesamt` und `sensor.filament_spule_<Nr>` (Gramm)
 
+## Drucke direkt starten (Anycubic Kobra mit ACE Pro)
+
+Geslicte Dateien (G-Code oder geslicte 3MF aus Anycubic Slicer Next) lassen sich direkt aus dem Programm an den Drucker schicken – bei Aufträgen „🖨 Drucken …“ oder unter Planen „🖨 Druck starten …“. Einmalig unter *Einstellungen → 3D-Drucker* auf **„Aus Anycubic Slicer übernehmen“** klicken (der Anycubic Slicer muss auf dem PC angemeldet sein). Die Druck-Funktion nutzt die Bibliothek [`anycubic-cloud-mcp`](https://pypi.org/project/anycubic-cloud-mcp/) (GPL-3.0); sie ist nicht von Anycubic.
+
 ## Handy & Cloud-Sync einrichten (einmalig, ca. 10 Minuten)
 
 PC und Handy teilen sich die Daten über ein **kostenloses Supabase-Konto**. Nur du kannst deine Daten sehen.

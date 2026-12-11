@@ -19,10 +19,13 @@ jobs:
           python-version: "3.12"
 
       - name: PyInstaller installieren
-        run: python -m pip install --upgrade pip pyinstaller edge-tts
+        run: |
+          python -m pip install --upgrade pip pyinstaller edge-tts
+          python -m pip install --no-deps anycubic-cloud-mcp==0.2.6
+          python -m pip install aiohttp aiofiles "cryptography>=42.0.5" "paho-mqtt>=2.1.0" bcrypt
 
       - name: EXE bauen
-        run: python -m PyInstaller --onefile --windowed --icon filament.ico --add-data "assets;assets" --hidden-import edge_tts --collect-all edge_tts --collect-data certifi --name Filament-Manager filament_manager.py
+        run: python -m PyInstaller --onefile --windowed --icon filament.ico --add-data "assets;assets" --hidden-import edge_tts --collect-all edge_tts --collect-data certifi --collect-all anycubic_cloud_api --hidden-import drucker --name Filament-Manager filament_manager.py
 
       - name: Version auslesen
         id: ver

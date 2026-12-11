@@ -34,12 +34,13 @@ from datetime import datetime, date
 import tkinter as tk
 from tkinter import ttk, messagebox, colorchooser, filedialog
 from ente import Duck, OUTFITS, unlocked_outfits
+import drucker
 import modelle
 import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.28"
+APP_VERSION = "4.29"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -68,6 +69,8 @@ DEFAULT_SETTINGS = {
     "watch_folder": "",
     "ha_url": "http://homeassistant.local:8123",
     "ha_token": "",
+    "ac_token": "",            # Anycubic-Cloud (aus Anycubic Slicer Next) – bleibt nur auf diesem PC
+    "ac_printer": 0,
     "ha_auto_sync": False,
     "custom_brands": [],
     "min_stock": [],
@@ -100,6 +103,11 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.29": ["Drucke direkt starten: geslicte Datei (G-Code oder geslicte 3MF) über die Anycubic-Cloud an den Kobra 4 schicken – "
+             "bei Aufträgen „🖨 Drucken …“, unter Planen „🖨 Druck starten …“; jede Farbe bekommt automatisch ihr ACE-Fach",
+             "Einmalig unter Einstellungen → „3D-Drucker“ die Anmeldung aus dem Anycubic Slicer übernehmen"],
+    "4.28": ["Mehrfarbige Aufträge: weitere Rollen mit Gramm – Farben aus der Slicer-Datei werden automatisch passenden Rollen zugeordnet",
+             "Dateien am Auftrag: Slicer-Dateien in der Cloud speichern und am PC oder Handy öffnen"],
     "4.21": ["Druckkosten jetzt mit Maschinenzeit: Material + Strom + Verschleiß (Kaufpreis ÷ Nutzungsdauer, Einstellungen → Kosten)",
              "Spülabfall bei Farbwechseln mit der ACE Pro wird mitgezählt, Projekte bündeln mehrere Drucke, Fotos im Verlauf",
              "Fehldrucke mit Grund (Haftung, Spaghetti, verstopft …) und Auswertung, welche Gründe am häufigsten sind",
@@ -2235,6 +2243,155 @@ class WeighDialog(Dialog):
         self.result = {"remaining_g": max(sc - em, 0), "empty_g": em}
         self.destroy()
 
+def rgb_dist(a, b):
+    try:
+        a, b = a.lstrip("#"), b.lstrip("#")
+        return math.sqrt(sum((int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) ** 2 for i in (0, 2, 4)))
+    except Exception:
+        return 999
+
+
+class PrintDialog(Dialog):
+    """Geslicte Datei direkt an den Drucker schicken (Anycubic-Cloud) – mit ACE-Fach je Farbe."""
+
+    def __init__(self, app, path, title_hint=""):
+        super().__init__(app, "Druck starten")
+        self.app, self.path, self.printers, self.result = app, path, [], None
+        self.name, self.data = drucker.prepare(path)
+        self.mats = drucker.materials(self.data)
+        st = app.store
+        ttk.Label(self.body, text=f"🖨 {title_hint or os.path.basename(path)}", style="H2.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
+        self.row = 1
+        self.cb_pr = ttk.Combobox(self.body, state="readonly", width=40, values=["Lade Drucker aus der Anycubic-Cloud …"])
+        self.cb_pr.current(0)
+        self.cb_pr.bind("<<ComboboxSelected>>", lambda e: self.fill_slots())
+        self.field("Drucker", widget=self.cb_pr)
+        self.slot_cbs = []
+        names = [f"ACE Fach {i + 1}" for i in range(4)]
+        if self.mats:
+            ttk.Label(self.body, text="Welche Farbe kommt aus welchem ACE-Fach?").grid(row=self.row, column=0, columnspan=3, sticky="w", pady=(10, 2))
+            self.row += 1
+            for i, m in enumerate(self.mats):
+                fr = ttk.Frame(self.body)
+                sw = tk.Label(fr, width=2, bg=m["color"] or "#888888", relief="solid", bd=1)
+                sw.pack(side="left")
+                ttk.Label(fr, text=f"  {m['material']}  {fmt_g(m['grams'])}").pack(side="left")
+                cb = ttk.Combobox(self.body, state="readonly", width=16, values=names)
+                cb.current(min(i, 3))
+                ttk.Label(self.body, text=f"Farbe {i + 1}").grid(row=self.row, column=0, sticky="w")
+                fr.grid(row=self.row, column=1, sticky="w")
+                cb.grid(row=self.row, column=2, sticky="w", padx=(8, 0))
+                self.row += 1
+                self.slot_cbs.append(cb)
+            self.prefill_from_store()
+        else:
+            ttk.Label(self.body, text="Die Datei enthält keine Farb-Infos (nur mit Anycubic Slicer Next geslicte Dateien).\n"
+                                      "Mit ACE Pro geht das Starten deshalb evtl. nicht.", style="Muted.TLabel",
+                      justify="left").grid(row=self.row, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            self.row += 1
+        self.info = ttk.Label(self.body, text="", style="Muted.TLabel", justify="left")
+        self.info.grid(row=self.row, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.row += 1
+        self.buttons("🖨 Druck starten")
+        self.load_printers()
+
+    def prefill_from_store(self):
+        """Vorschlag aus dem Lager: welche Spule liegt in welchem ACE-Fach (Farbe/Material passend)."""
+        ace = {int(x["fach"][-1]) - 1: x for x in self.app.store.spools if x.get("fach", "").startswith("ACE ") and x.get("remaining_g", 0) > 0}
+        used = set()
+        for cb, m in zip(self.slot_cbs, self.mats):
+            best = min((k for k in ace if k not in used), default=None,
+                       key=lambda k: rgb_dist(ace[k].get("color", ""), m["color"]) +
+                       (0 if (ace[k].get("material") or "").upper().startswith((m["material"] or "?").upper()) else 60))
+            if best is not None:
+                cb.current(best)
+                used.add(best)
+
+    def fill_slots(self):
+        """Mit den echten ACE-Daten des Druckers abgleichen (was ist geladen, welche Farbe)."""
+        p = self.sel_printer()
+        if not p:
+            return
+        lines = [f"{p['name']} ({p['model']}): " + ("online" if p["online"] else "OFFLINE") + (", beschäftigt" if p["busy"] else "")]
+        if p["ace"] and self.slot_cbs:
+            used = set()
+            for cb, m in zip(self.slot_cbs, self.mats):
+                cand = [a for a in p["ace"] if a["loaded"] and a["index"] not in used]
+                if cand:
+                    a = min(cand, key=lambda a: rgb_dist(a["color"], m["color"]) +
+                            (0 if a["material"].upper().startswith((m["material"] or "?").upper()) else 60))
+                    cb.current(a["index"])
+                    used.add(a["index"])
+            lines.append("ACE: " + ", ".join(f"{a['index'] + 1}: {a['material'] or '–'}" + ("" if a["loaded"] else " (leer)") for a in p["ace"]))
+        self.info.config(text="\n".join(lines))
+
+    def sel_printer(self):
+        i = self.cb_pr.current()
+        return self.printers[i] if 0 <= i < len(self.printers) else None
+
+    def load_printers(self):
+        token = self.app.store.settings.get("ac_token", "")
+
+        def run():
+            try:
+                ps, err = drucker.Drucker(token).printers(), ""
+            except Exception as e:
+                ps, err = [], str(e)
+            self.app.call_main(lambda: self.got_printers(ps, err))
+        threading.Thread(target=run, daemon=True).start()
+
+    def got_printers(self, ps, err):
+        if not self.winfo_exists():
+            return
+        self.printers = ps
+        if not ps:
+            self.cb_pr.config(values=["(kein Drucker gefunden)"])
+            self.cb_pr.current(0)
+            self.info.config(text=err or "In deinem Anycubic-Konto wurde kein Drucker gefunden.")
+            return
+        self.cb_pr.config(values=[f"{p['name']} – {'online' if p['online'] else 'offline'}" for p in ps])
+        want = self.app.store.settings.get("ac_printer")
+        self.cb_pr.current(next((i for i, p in enumerate(ps) if p["id"] == want), 0))
+        self.fill_slots()
+
+    def ok(self):
+        p = self.sel_printer()
+        if not p:
+            messagebox.showinfo(APP_NAME, "Es ist noch kein Drucker ausgewählt.", parent=self)
+            return
+        slots = [cb.current() for cb in self.slot_cbs] if self.slot_cbs else None
+        if slots and len(set(slots)) < len(slots) and not messagebox.askyesno(
+                APP_NAME, "Zwei Farben sind demselben ACE-Fach zugeordnet. Trotzdem drucken?", parent=self):
+            return
+        if not messagebox.askyesno(APP_NAME, f"Druck „{self.name}“ jetzt auf {p['name']} starten?\n\n"
+                                   "Bitte vorher prüfen: Druckplatte frei und sauber.", parent=self):
+            return
+        self.app.store.settings["ac_printer"] = p["id"]
+        self.info.config(text="Lade Datei hoch und starte den Druck …")
+        self.config(cursor="watch")
+        token = self.app.store.settings.get("ac_token", "")
+
+        def run():
+            try:
+                drucker.Drucker(token).start(p["id"], self.name, self.data, slots)
+                err = ""
+            except Exception as e:
+                err = str(e) or e.__class__.__name__
+            self.app.call_main(lambda: self.done(p, err))
+        threading.Thread(target=run, daemon=True).start()
+
+    def done(self, p, err):
+        if not self.winfo_exists():
+            return
+        self.config(cursor="")
+        if err:
+            self.info.config(text="⚠ " + err)
+            messagebox.showerror(APP_NAME, f"Der Druck konnte nicht gestartet werden:\n\n{err}", parent=self)
+            return
+        self.result = {"printer": p["name"], "file": self.name}
+        self.destroy()
+
+
 class OrderDialog(Dialog):
     """Auftrag für jemand anderen – mit Farbwunsch-Check und Preisvorschlag (Verkaufsrechner)."""
 
@@ -3496,6 +3653,7 @@ class App(tk.Tk):
         ttk.Label(hl, text="Druckwarteschlange", style="H2.TLabel").pack(side="left")
         ttk.Button(hl, text="Löschen", command=self.queue_del).pack(side="right")
         ttk.Button(hl, text="Gedruckt → buchen", command=self.queue_done).pack(side="right", padx=6)
+        ttk.Button(hl, text="🖨 Druck starten …", command=lambda: self.print_file()).pack(side="right")
         ttk.Button(hl, text="+ Geplanter Druck", style="Accent.TButton", command=self.queue_add).pack(side="right")
         qf = ttk.Frame(f)
         qf.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
@@ -3697,6 +3855,7 @@ class App(tk.Tk):
         ttk.Button(bt, text="Bearbeiten", command=self.order_edit).pack(side="left", padx=6)
         ttk.Button(bt, text="Nächster Schritt ▸", command=self.order_next).pack(side="left")
         ttk.Button(bt, text="Bezahlt ⇄", command=self.order_paid).pack(side="left", padx=6)
+        ttk.Button(bt, text="🖨 Drucken …", command=self.order_print).pack(side="left", padx=(0, 6))
         ttk.Button(bt, text="Angebot …", command=self.order_offer).pack(side="left")
         ttk.Button(bt, text="Rechnung …", command=self.order_invoice).pack(side="left", padx=(6, 0))
         ttk.Button(bt, text="Löschen", command=self.order_del).pack(side="left", padx=6)
@@ -3797,6 +3956,76 @@ class App(tk.Tk):
                 o["booked"] = True
                 self.book(r)
 
+    # --- Drucke starten (Anycubic-Cloud)
+    def print_file(self, path=None, order=None):
+        if not drucker.available():
+            messagebox.showinfo(APP_NAME, drucker.INSTALL_HINT)
+            return
+        st = self.store.settings
+        if not st.get("ac_token"):
+            tok = drucker.slicer_token()
+            if tok and messagebox.askyesno(APP_NAME, "Zum Drucken meldet sich das Programm wie der Anycubic Slicer bei der Anycubic-Cloud an.\n\n"
+                                                    "Die Anmeldung aus deinem Anycubic Slicer auf diesem PC übernehmen?\n"
+                                                    "(Bleibt nur auf diesem PC gespeichert.)"):
+                st["ac_token"] = tok
+                self.store.save()
+            elif not tok:
+                messagebox.showinfo(APP_NAME, "Zum Drucken bitte einmal den Anycubic Slicer auf diesem PC öffnen und dort anmelden.\n"
+                                              "Danach hier unter Einstellungen → „3D-Drucker“ auf „Aus Anycubic Slicer übernehmen“ klicken.")
+                return
+            else:
+                return
+        path = path or filedialog.askopenfilename(title="Geslicte Datei drucken", initialdir=st.get("watch_folder") or None,
+                                                  filetypes=[("Geslicte Dateien", "*.gcode *.3mf"), ("Alle Dateien", "*.*")])
+        if not path:
+            return
+        try:
+            d = PrintDialog(self, path, order["name"] if order else "")
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Die Datei kann nicht gedruckt werden:\n{e}")
+            return
+        r = d.show()
+        if not r:
+            return
+        if order is not None and order.get("status") in ("Angebot", "Offen"):
+            order["status"] = "Druckt"
+            self.persist()
+        self.set_status(f"🖨 Druck „{r['file']}“ an {r['printer']} geschickt.")
+        messagebox.showinfo(APP_NAME, f"Der Druck wurde an {r['printer']} geschickt. 🦆\n\n"
+                                      "Das Filament buchst du wie gewohnt ab, wenn der Druck fertig ist.")
+
+    def order_print(self):
+        o = self.order_sel()
+        if not o:
+            return
+        files = [f for f in o.get("files") or [] if re.search(r"\.(gcode|3mf)$", f.get("name", ""), re.I)]
+        if not files:
+            if messagebox.askyesno(APP_NAME, "An diesem Auftrag hängt noch keine geslicte Datei.\nJetzt eine Datei vom PC wählen?"):
+                self.print_file(order=o)
+            return
+        f = files[-1]
+        if f.get("local") and os.path.exists(f["local"]):
+            self.print_file(f["local"], o)
+            return
+        folder = os.path.join(data_dir(), "Auftragsdateien", o["uid"])
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, safe_filename(f["name"]))
+        if os.path.exists(dest) and os.path.getsize(dest) == f.get("size", -1):
+            self.print_file(dest, o)
+            return
+        self.set_status(f"Lade „{f['name']}“ aus der Cloud …")
+
+        def run():
+            try:
+                data = Cloud(self.store.settings).download(f["path"])
+                with open(dest, "wb") as fh:
+                    fh.write(data)
+                self.call_main(lambda: self.print_file(dest, o))
+            except Exception as e:
+                msg = str(e)
+                self.call_main(lambda: messagebox.showerror(APP_NAME, f"Datei konnte nicht geladen werden:\n{msg}"))
+        threading.Thread(target=run, daemon=True).start()
+
     # --- Dateien am Auftrag
     def order_files_sync(self, o, add, rem):
         if not add and not rem:
@@ -3889,6 +4118,7 @@ class App(tk.Tk):
         m.add_command(label="Bearbeiten", command=self.order_edit)
         m.add_command(label="Nächster Schritt ▸", command=self.order_next)
         m.add_command(label="Bezahlt ⇄", command=self.order_paid)
+        m.add_command(label="🖨 Drucken …", command=self.order_print)
         m.add_command(label="Angebot erstellen …", command=self.order_offer)
         m.add_command(label="Rechnung erstellen …", command=self.order_invoice)
         m.add_separator()
@@ -5276,7 +5506,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             ttk.Label(f, text=label).grid(row=r[0], column=0, sticky="w", pady=4, padx=(0, 16))
             val = s[key]
             v = tk.StringVar(value=f"{val:g}".replace(".", ",") if isinstance(val, (int, float)) and not isinstance(val, bool) else str(val))
-            e = ttk.Entry(f, textvariable=v, width=width, show="•" if key == "ha_token" else "")
+            e = ttk.Entry(f, textvariable=v, width=width, show="•" if key in ("ha_token", "ac_token") else "")
             e.grid(row=r[0], column=1, sticky="w")
             self.s_vars[key] = v
             r[0] += 1
@@ -5477,6 +5707,45 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         r[0] += 1
         note("Den Link an dich selbst schicken (z. B. per WhatsApp/Mail), am Handy öffnen, mit derselben\n"
              "E-Mail + Passwort anmelden und im Browser-Menü „Zum Startbildschirm hinzufügen“ wählen.")
+
+        head("3D-Drucker: Drucke starten (Anycubic-Cloud)")
+        entry("Anycubic-Token", "ac_token", 34)
+        af = ttk.Frame(f)
+        af.grid(row=r[0], column=1, sticky="w", pady=(2, 0))
+        r[0] += 1
+
+        def take_token():
+            tok = drucker.slicer_token()
+            if not tok:
+                messagebox.showinfo(APP_NAME, "Im Anycubic Slicer auf diesem PC wurde keine Anmeldung gefunden.\n"
+                                              f"Bitte den Anycubic Slicer öffnen und anmelden.\n\n(gesucht in {drucker.slicer_conf_path()})")
+                return
+            self.s_vars["ac_token"].set(tok)
+            self.save_settings()
+            self.set_status("Anycubic-Anmeldung aus dem Slicer übernommen.")
+
+        def test_printer():
+            self.save_settings()
+            if not drucker.available():
+                messagebox.showinfo(APP_NAME, drucker.INSTALL_HINT)
+                return
+            tok = self.store.settings.get("ac_token", "")
+            self.set_status("Prüfe Verbindung zur Anycubic-Cloud …")
+
+            def run():
+                try:
+                    ps = drucker.Drucker(tok).printers()
+                    msg = ("Verbindung klappt ✓\n\n" + "\n".join(f"• {p['name']} ({p['model']}) – {'online' if p['online'] else 'offline'}"
+                                                                     + (f", ACE mit {len(p['ace'])} Fächern" if p["ace"] else "") for p in ps)
+                           if ps else "Angemeldet, aber kein Drucker im Konto gefunden.")
+                except Exception as e:
+                    msg = f"Verbindung klappt nicht:\n{e}"
+                self.call_main(lambda: (messagebox.showinfo(APP_NAME, msg), self.set_status("")))
+            threading.Thread(target=run, daemon=True).start()
+        ttk.Button(af, text="Aus Anycubic Slicer übernehmen", command=take_token).pack(side="left")
+        ttk.Button(af, text="Verbindung testen", command=test_printer).pack(side="left", padx=6)
+        note("Damit startest du geslicte Dateien direkt aus dem Programm (Aufträge → „🖨 Drucken …“, Planen → „🖨 Druck starten …“).\n"
+             "Das Programm meldet sich dafür wie der Anycubic Slicer an. Das Token bleibt nur auf diesem PC.")
 
         head("Home Assistant")
         entry("Adresse", "ha_url", 44)
@@ -5714,7 +5983,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         for k, v in self.s_vars.items():
             if isinstance(v, tk.BooleanVar):
                 s[k] = v.get()
-            elif k in ("ha_url", "ha_token", "watch_folder", "sb_url", "sb_key", "sb_email", "inv_name", "inv_address", "inv_contact",
+            elif k in ("ha_url", "ha_token", "ac_token", "watch_folder", "sb_url", "sb_key", "sb_email", "inv_name", "inv_address", "inv_contact",
                        "duck_models_folder"):
                 s[k] = v.get().strip()
             else:
