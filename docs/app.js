@@ -374,7 +374,7 @@ function renderList() {
     return true;
   });
   if (!rows.length) {
-    $("#list").innerHTML = `<div class="emptyhint"><img src="logo.png" alt="">${doc.spools.length ? "Keine Spule passt zum Filter." : "Noch keine Spulen – tippe auf + oder synchronisiere mit dem PC."}</div>`;
+    $("#list").innerHTML = `<div class="emptyhint"><img src="drucker-ente.jpg" alt="">${doc.spools.length ? "Keine Spule passt zum Filter." : "Noch keine Spulen – tippe auf + oder synchronisiere mit dem PC."}</div>`;
     return;
   }
   $("#list").innerHTML = rows.map((s) => {
