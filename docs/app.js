@@ -79,7 +79,7 @@ function recompute(d) {
   }
 }
 
-const APP_VERSION = "4.30";
+const APP_VERSION = "4.31";
 
 // ------------------------------------------------------------------ Zustand
 let doc = LS.get("doc", { v: 1, spools: [], history: [], queue: [], min_stock: [], fach_off: ["A3", "B3", "C3", "D3"], deleted: {}, memory: {}, custom_brands: [], extra_mtime: 0, next_id: 1 });
@@ -175,9 +175,11 @@ function setKallax() {
   const g = document.getElementById("kgrid"); if (g) g.style.gridTemplateColumns = `repeat(${KCOLS.length},minmax(0,1fr))`;
 }
 setKallax();
-const PRINTER_SLOTS = ["ACE 1", "ACE 2", "ACE 3", "ACE 4", "Halter"];
+const PRINTERS = [["Kobra 4 · ACE Pro & Halter", ["ACE 1", "ACE 2", "ACE 3", "ACE 4", "Halter"]],
+  ["Bambu Lab P1S · AMS & Halter", ["AMS 1", "AMS 2", "AMS 3", "AMS 4", "P1S Halter"]]];
+const PRINTER_SLOTS = PRINTERS.flatMap((p) => p[1]);
 const isSlot = (f) => PRINTER_SLOTS.includes(f);
-const slotTitle = (f) => f === "Halter" ? "Spulenhalter am Drucker" : isSlot(f) ? `ACE Pro – Fach ${f.slice(-1)}` : `Fach ${f}`;
+const slotTitle = (f) => f === "Halter" ? "Spulenhalter am Kobra 4" : f === "P1S Halter" ? "Spulenhalter am P1S" : isSlot(f) ? `${f.startsWith("AMS") ? "AMS (P1S)" : "ACE Pro"} – Fach ${f.slice(-1)}` : `Fach ${f}`;
 function toShelf(s) {
   const p = s.fach_prev;
   s.fach = p && FAECHER.includes(p) && !fachOff(p) && fachSpools(p).length < settings.cap ? p : (suggestFach(s.material, s) || "");
@@ -406,12 +408,12 @@ function renderRegal() {
       <span class="kdots">${inside.map((s) => `<i style="background:${esc(s.color)}"${q && !match(s) ? ' class="dim"' : ""}></i>`).join("")}</span>
       <span class="kbar"><b class="${full ? "full" : ""}" style="width:${Math.min(100, (100 * n) / settings.cap)}%"></b></span></button>`;
   }).join("");
-  $("#kprint").innerHTML = `<div class="ptitle">Am Drucker · ACE Pro & Halter</div>` + PRINTER_SLOTS.map((f) => {
+  $("#kprint").innerHTML = PRINTERS.map(([titel, slots]) => `<div class="ptitle">${titel}</div>` + slots.map((f) => {
     const sp = fachSpools(f)[0];
     return `<button class="kcell${sp ? "" : " empty"}${hits.has(f) ? " hit" : ""}${ui.fach === f ? " sel" : ""}" data-fach="${f}">
-      <span class="kh">${f === "Halter" ? "Halter" : f.slice(-1)}</span>
+      <span class="kh">${f.endsWith("Halter") ? "Halter" : f.slice(-1)}</span>
       <span class="kdots">${sp ? `<i style="background:${esc(sp.color)}"${q && !match(sp) ? ' class="dim"' : ""}></i>` : '<small class="m">frei</small>'}</span></button>`;
-  }).join("");
+  }).join("")).join("");
   const loose = doc.spools.filter((s) => s.remaining_g > 0 && !FAECHER.includes(s.fach) && !isSlot(s.fach)).length;
   const found = [...hits].filter(Boolean).sort();
   $("#kinfo").textContent = (q ? (found.length ? `Gefunden in: ${found.join(", ")} · ` : "Nicht im Regal gefunden · ") : "") + (loose ? `${loose} Spule(n) ohne Fach` : "Alle Spulen haben ein Fach") + ` · ${activeFaecher().length} von ${FAECHER.length} Fächern genutzt`;
