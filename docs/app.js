@@ -603,6 +603,7 @@ function spoolSheet(s) {
       <button class="btn" data-a="regal">Im Regal zeigen</button>
       <button class="btn" data-a="plan">Druck planen</button>
       <button class="btn" data-a="min">Mindestbestand</button>
+      <button class="btn wide" data-a="nfc">NFC-Aufkleber beschreiben</button>
       <button class="btn del wide" data-a="del">Löschen</button>
     </div>
     <h3 style="font-size:16px;margin-top:16px">Letzte Drucke</h3>
@@ -614,6 +615,7 @@ function spoolSheet(s) {
     else if (a === "min") minSheet(s);
     else if (a === "regal") { closeSheet(); ui.fach = s.fach || null; ui.rq = s.color_name || ""; $("#rq").value = ui.rq; go("regal"); renderRegal(); }
     else if (a === "weigh") weighSheet(s);
+    else if (a === "nfc") nfcSheet(s);
     else if (a === "edit") editSheet(s);
     else if (a === "dried") { s.dried = today(); if (s.sealed) { s.sealed = false; s.opened = today(); } closeSheet(); commit(); toast("Als heute getrocknet markiert"); }
     else if (a === "seal") { if (s.sealed) { s.sealed = false; s.opened = today(); } else s.sealed = true; closeSheet(); commit(); }
@@ -621,6 +623,24 @@ function spoolSheet(s) {
       const c = { ...clone(s), id: nextId(), uid: newUid(), added: today(), dried: "", location: "", sealed: true, opened: "" };
       setRest(c, s.net_g); doc.spools.push(c); remember(c); closeSheet(); commit(); toast(`Neue volle Spule #${c.id} angelegt`);
     } else if (a === "del") { if (confirm(`Spule ${label(s)} löschen?`)) { doc.spools = doc.spools.filter((x) => x !== s); closeSheet(); commit(); } }
+  };
+}
+// NFC-Aufkleber: derselbe Link wie im QR-Etikett. Direkt beschreiben kann nur Chrome auf Android, sonst Link für eine NFC-App kopieren.
+function nfcSheet(s) {
+  const link = location.origin + location.pathname + "#s=" + s.uid, geht = "NDEFReader" in window && window.top === window;
+  openSheet(`<h3>NFC-Aufkleber</h3><div class="m">${esc(label(s))}</div>
+    <div class="info" id="nI">${geht ? "Auf „Beschreiben“ tippen und den Aufkleber hinten ans Handy halten. Was vorher drauf war, wird ersetzt." : "Hier kann der Aufkleber nicht direkt beschrieben werden. Öffne die Seite in Chrome auf dem Handy – oder kopiere den Link und schreib ihn mit einer NFC-App als Webadresse auf den Aufkleber."}</div>
+    <div class="acts"><button class="btn${geht ? "" : " pri"}" data-a="copy">Link kopieren</button>${geht ? '<button class="btn pri" data-a="write">Beschreiben</button>' : '<button class="btn" data-a="x">Schließen</button>'}</div>`);
+  const info = (t) => { const i = $("#nI"); if (i) i.textContent = t; };
+  $("#sheet").onclick = async (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return;
+    if (a === "x") return closeSheet();
+    if (a === "copy") { try { await navigator.clipboard.writeText(link); toast("Link kopiert"); } catch { info(link); } return; }
+    const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
+    info("Jetzt den Aufkleber hinten ans Handy halten …");
+    try { await new NDEFReader().write({ records: [{ recordType: "url", data: link }] }, { signal: stop.signal }); info("Fertig! Handy dranhalten öffnet jetzt diese Spule."); }
+    catch (err) { info(err.name === "NotAllowedError" ? "NFC wurde nicht erlaubt. Bitte im Browser erlauben und noch einmal versuchen." : err.name === "NotSupportedError" || err.name === "NotReadableError" ? "Bitte NFC in den Handy-Einstellungen einschalten." : "Hat nicht geklappt. Aufkleber ruhig länger dranhalten und noch einmal versuchen."); }
+    finally { clearTimeout(t); }
   };
 }
 const nextId = () => { const i = Math.max(doc.next_id || 1, Math.max(0, ...doc.spools.map((s) => s.id)) + 1); doc.next_id = i + 1; return i; };
