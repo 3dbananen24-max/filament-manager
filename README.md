@@ -44,6 +44,7 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 - **Lager** mit Farbmuster, Restgramm, Füllstand, Lagerort, Suche und CSV-Export
 - **Verbrauch buchen** – manuell oder aus `.gcode` / gesliced `.3mf` (Anycubic Slicer Next, OrcaSlicer, PrusaSlicer, Bambu Studio, Cura, Simplify3D): Gramm, Druckzeit, Material und Farbe werden ausgelesen, die passende Spule wird vorgeschlagen
 - **Ordner-Wächter** – neue Slicer-Dateien im Export-Ordner werden erkannt und zum Buchen angeboten
+- **Mehrfarbige Drucke** – jede Farbe aus der Slicer-Datei wird mit ihren eigenen Gramm von der passenden Spule abgezogen
 - **Direkt aus dem Slicer** – auch beim Drucken per WLAN/Cloud: Der Filament-Manager wird als Post-Processing-Skript eingetragen und bekommt so jeden Druck mit (siehe unten)
 - **Nachwiegen** – Waagenwert minus Leerspule = echter Rest
 - **Eingeschweißt / offen** – ungeöffnete Spulen markieren (auch mehrere auf einmal); für sie läuft keine Trocknungs-Uhr, sie werden erst vorgeschlagen, wenn keine offene passt, und beim ersten Buchen automatisch als geöffnet markiert

@@ -40,7 +40,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.31"
+APP_VERSION = "4.32"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -104,6 +104,9 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.32": ["Mehrfarbige Drucke: beim Buchen aus der Slicer-Datei wird jede Farbe einzeln abgezogen – mit ihren eigenen Gramm "
+             "und von der passenden Spule. Vorher ging alles auf eine Spule",
+             "Nutzt ein Druck nur eine von mehreren eingestellten Farben, wird jetzt die richtige Spule vorgeschlagen"],
     "4.31": ["Zweiter Drucker: Plätze für den Bambu Lab P1S (AMS 1–4 und Halter) im Regal und bei jeder Spule",
              "Handy-App: neongelbes Aussehen mit dem Drucker-Ente-Logo und NFC-Aufkleber für Spulen"],
     "4.30": ["Drucken vom Handy: in der Handy-App „🖨 Jetzt drucken“ (am Auftrag) oder „Datei drucken …“ – das PC-Programm startet den Druck",
@@ -1271,8 +1274,9 @@ def parse_slicer_files(path):
     return res
 
 
-def slicer_filaments(gcode="", info_xml=""):
-    """Verbrauch pro Filament/Farbe: [{"material", "color", "grams"}] – aus 3MF slice_info bzw. G-Code-Kopf."""
+def slicer_filaments(gcode="", info_xml="", single=False):
+    """Verbrauch pro Filament/Farbe: [{"material", "color", "grams"}] – aus 3MF slice_info bzw. G-Code-Kopf.
+    Nur bei mehreren Farben (single=True: auch eine einzelne)."""
     out = {}
     for attrs in re.findall(r"<filament\b([^>]*)>", info_xml or ""):
         a = dict(re.findall(r'(\w+)="([^"]*)"', attrs))
@@ -1295,7 +1299,17 @@ def slicer_filaments(gcode="", info_xml=""):
     lst = sorted(out.values(), key=lambda x: -x["grams"])
     for x in lst:
         x["grams"] = round(x["grams"], 1)
-    return lst if len(lst) > 1 else []
+    return lst if len(lst) > 1 or single else []
+
+
+def set_file_filaments(r, fil):
+    """Benutzte Farben in die Datei-Infos übernehmen. Bei nur einer: deren Farbe statt der ersten eingestellten."""
+    if len(fil) > 1:
+        r["filaments"] = fil
+    elif fil:
+        for k in ("color", "material"):
+            if fil[0].get(k):
+                r[k] = fil[0][k]
 
 
 def match_filaments(spools, filaments):
@@ -1335,9 +1349,8 @@ def parse_slicer_file(path):
                 m = re.search(r'<filament[^>]*color="(#[0-9A-Fa-f]{6})', x)
                 if m:
                     r.setdefault("color", m.group(1))
-            fil = slicer_filaments(gtext[:400000] + gtext[-400000:], z.read(info).decode("utf-8", "ignore") if info else "")
-            if fil:
-                r["filaments"] = fil
+            fil = slicer_filaments(gtext[:400000] + gtext[-400000:], z.read(info).decode("utf-8", "ignore") if info else "", True)
+            set_file_filaments(r, fil)
             if not gc and not info:
                 tris = [t for n in names if n.lower().endswith(".model") for t in model_tris(z.read(n).decode("utf-8", "ignore"))]
                 if tris:                       # Projekt-3MF ohne Druckdaten → aus dem Modell schätzen
@@ -1350,9 +1363,7 @@ def parse_slicer_file(path):
         with open(path, "rb") as f:
             txt = read_head_tail(f)
         r = parse_gcode_text(txt)
-        fil = slicer_filaments(txt)
-        if fil:
-            r["filaments"] = fil
+        set_file_filaments(r, slicer_filaments(txt, single=True))
 
     if "grams" not in r and r.get("length_mm"):           # Länge → Gramm umrechnen
         d = r.get("diameter", 1.75)
@@ -2061,6 +2072,7 @@ class UseDialog(Dialog):
     def __init__(self, parent, spool, info=None, title="Verbrauch buchen"):
         super().__init__(parent, title)
         self.settings = parent.store.settings
+        self.file_info, self.main_g = {}, None
         self.spools = [s for s in parent.store.spools if s.get("remaining_g", 0) > 0 and not s.get("ordered")] or list(parent.store.spools)
         if spool and spool not in self.spools:
             self.spools.insert(0, spool)
@@ -2081,6 +2093,11 @@ class UseDialog(Dialog):
         self.cb.bind("<<ComboboxSelected>>", self.update_info)
         self.e_name = self.field("Druck / Modell", "")
         self.e_g = self.field("Verbrauch (g)", "")
+        self.multi = ttk.Frame(self.body)                # weitere Farben (nur bei mehrfarbigen Slicer-Dateien)
+        self.multi.grid(row=self.row, column=0, columnspan=2, sticky="ew")
+        self.multi.grid_remove()
+        self.row += 1
+        self.more = []                                   # [(Combobox, StringVar Gramm, Slicer-Gramm)]
         self.e_h = self.field("Druckzeit", widget=DurationEntry(self.body, 0, self.update_info))
         self.e_flush = self.field("Spülabfall Farbwechsel (g)", "0", width=8)
         self.e_flush.grid(sticky="w")
@@ -2108,7 +2125,6 @@ class UseDialog(Dialog):
         self.e_g.var.trace_add("write", self.update_info)
         self.buttons("Buchen")
         self.e_name.focus_set()
-        self.file_info = {}
         if info:
             self.apply(info)
 
@@ -2149,13 +2165,64 @@ class UseDialog(Dialog):
             s = suggest_spool(self.spools, info, self.spool())
             if s in self.spools:
                 self.cb.current(self.spools.index(s))
+        self.set_filaments(info.get("filaments") or [], info["grams"])
         parts = [info.get("slicer") or "Slicer-Datei"]
         if info.get("material"):
             parts.append(info["material"])
+        if self.more:
+            parts.append(f"{len(self.more) + 1} Farben erkannt")
         self.src.config(text="  ✓ " + " · ".join(parts))
-        if info.get("color"):
+        if info.get("color") and not self.more:
             self.src.config(text=self.src.cget("text") + f" · {info['color']}")
         self.update_info()
+
+    def set_filaments(self, fil, total):
+        """Mehrfarbig: jede Farbe bekommt ihre eigene Spule und ihre eigenen Gramm (größte Menge oben)."""
+        for w in self.multi.winfo_children():
+            w.destroy()
+        self.more, self.main_g = [], None
+        if len(fil) < 2 or not self.spools:
+            self.multi.grid_remove()
+            return
+        k = max(total / sum(f["grams"] for f in fil), 1)          # Rest (z. B. Reinigungsturm) anteilig verteilen
+        pairs = match_filaments(self.spools, fil)
+        main, f0 = pairs[0]
+        if main in self.spools:
+            self.cb.current(self.spools.index(main))
+        self.main_g = round(f0["grams"] * k, 1)
+        self.file_info = dict(self.file_info, material=f0.get("material") or self.file_info.get("material", ""))
+        self.e_g.var.set(f"{self.main_g:.1f}".replace(".", ","))
+        ttk.Label(self.multi, text="Weitere Farben in diesem Druck – werden einzeln abgezogen:",
+                  style="Muted.TLabel").grid(row=0, column=0, columnspan=4, sticky="w", pady=(4, 2))
+        for i, (s, f) in enumerate(pairs[1:], 1):
+            g = round(f["grams"] * k, 1)
+            sw = tk.Label(self.multi, width=2, bg=f["color"] if hex_rgb(f.get("color")) else "#888888", relief="solid", bd=1)
+            sw.grid(row=i, column=0, padx=(0, 8), pady=3)
+            cb = ttk.Combobox(self.multi, state="readonly", width=46, values=[self.label(x) for x in self.spools])
+            if s in self.spools:
+                cb.current(self.spools.index(s))
+            cb.grid(row=i, column=1, sticky="ew")
+            cb.bind("<<ComboboxSelected>>", self.update_info)
+            v = tk.StringVar(value=f"{g:.1f}".replace(".", ","))
+            v.trace_add("write", self.update_info)
+            ttk.Entry(self.multi, textvariable=v, width=8).grid(row=i, column=2, padx=(8, 4))
+            ttk.Label(self.multi, text="g").grid(row=i, column=3)
+            self.more.append((cb, v, g))
+        self.multi.grid()
+
+    def more_parts(self):
+        """Weitere Farben: [(Spule oder None, Gramm, Slicer-Gramm oder None)] inkl. Korrektur und Fehldruck-Anteil."""
+        pct = max(0, min(100, num(self.v_pct.get(), 100) or 0)) / 100 if self.v_fail.get() else 1
+        out = []
+        for cb, v, g0 in self.more:
+            g = num(v.get(), 0) or 0
+            if g <= 0:
+                continue
+            i = cb.current()
+            s = self.spools[i] if 0 <= i < len(self.spools) else None
+            f = learn_factor(self.settings, s) if s and self.file_info.get("path") and self.v_learn.get() else 1.0
+            out.append((s, g * f * pct, round(g0 * pct, 2) if self.file_info.get("path") and abs(g - g0) < 0.06 else None))
+        return out
 
     def factor(self):
         """Gelernte Korrektur nur für Werte aus der Slicer-Datei."""
@@ -2196,6 +2263,20 @@ class UseDialog(Dialog):
         lines = [f"Material {fmt_eur(mat)} + Strom {fmt_eur(power)} + Maschine {fmt_eur(machine)} = {fmt_eur(mat + power + machine)}",
                  f"Es werden {fmt_g(g)} abgezogen" + (f" (davon {fmt_g(flush)} Spülabfall)" if flush else "") +
                  f" · danach Rest {fmt_g(max(rest, 0))}" + ("   ⚠ reicht nicht!" if rest < 0 else "")]
+        if self.more:
+            lines[1] = f"{spool_label(s)}: " + lines[1]
+            left, extra = {s["uid"]: rest}, 0
+            for s2, g2, _ in self.more_parts():
+                if not s2:
+                    lines.append(f"⚠ Für {fmt_g(g2)} ist noch keine Spule gewählt.")
+                    continue
+                left[s2["uid"]] = left.get(s2["uid"], s2["remaining_g"]) - g2
+                extra += g2 * price_per_g(s2)
+                r2 = left[s2["uid"]]
+                lines.append(f"{spool_label(s2)}: Es werden {fmt_g(g2)} abgezogen · danach Rest {fmt_g(max(r2, 0))}" +
+                             ("   ⚠ reicht nicht!" if r2 < 0 else ""))
+            lines[0] = (f"Material {fmt_eur(mat + extra)} + Strom {fmt_eur(power)} + Maschine {fmt_eur(machine)} = "
+                        f"{fmt_eur(mat + extra + power + machine)}")
         if getattr(self, "v_fail", None) and self.v_fail.get():
             lines.insert(0, "Fehldruck – es zählt nur der gedruckte Anteil.")
         if s.get("sealed"):
@@ -2213,6 +2294,10 @@ class UseDialog(Dialog):
         if g <= 0:
             messagebox.showwarning(APP_NAME, "Bitte den Verbrauch in Gramm eingeben.", parent=self)
             return
+        more = self.more_parts()
+        if any(not x[0] for x in more):
+            messagebox.showwarning(APP_NAME, "Bitte für jede Farbe eine Spule auswählen (oder die Gramm auf 0 setzen).", parent=self)
+            return
         failed = bool(self.v_fail.get())
         pct = (max(0, min(100, num(self.v_pct.get(), 100) or 0)) if failed else 100)
         self.result = {"spool": s, "name": self.e_name.var.get().strip() or "Druck", "grams": g, "hours": h,
@@ -2225,8 +2310,12 @@ class UseDialog(Dialog):
         if failed and self.c_reason.get().strip():
             self.result["fail_reason"] = self.c_reason.get().strip()
         fi = self.file_info
-        if fi.get("path") and fi.get("grams") and abs((num(self.e_g.var.get(), 0) or 0) - round(fi["grams"], 1)) < 0.06:
-            self.result["slicer_g"] = round(fi["grams"] * pct / 100, 2)      # für „Slicer gegen Waage“
+        sg = self.main_g if self.more else fi.get("grams")
+        if fi.get("path") and sg and abs((num(self.e_g.var.get(), 0) or 0) - round(sg, 1)) < 0.06:
+            self.result["slicer_g"] = round(sg * pct / 100, 2)               # für „Slicer gegen Waage“
+        if more:                                                             # weitere Farben: eigene Buchungen
+            self.result["more"] = [dict({"spool": s2, "grams": g2, "cost_material": round(g2 * price_per_g(s2), 4)},
+                                        **({"slicer_g": sl} if sl else {})) for s2, g2, sl in more]
         self.destroy()
 
 
@@ -3174,6 +3263,15 @@ class App(tk.Tk):
             self.set_status(f"{spool_label(s)} als heute getrocknet markiert.")
 
     def book(self, r):
+        more = r.pop("more", [])
+        base = {k: r[k] for k in ("name", "failed", "pct", "file", "project", "fail_reason") if k in r}
+        self.book_one(r)
+        for m in more:                    # weitere Farben desselben Drucks – Zeit und Strom nur einmal rechnen
+            self.book_one(dict(base, hours=0, cost_power=0, cost_machine=0, **m))
+        if more:
+            self.set_status(f"„{r['name']}“ gebucht: " + " + ".join(f"{fmt_g(x['grams'])} {x['spool']}" for x in self.store.history[len(more)::-1]))
+
+    def book_one(self, r):
         s = r.pop("spool")
         if s.get("sealed"):
             s["sealed"], s["opened"] = False, today()
@@ -3705,6 +3803,9 @@ class App(tk.Tk):
             sp = r.pop("spool")
             self.store.queue.append({"uid": new_uid(), "t": now_ms(), "name": r["name"], "grams": r["grams"],
                                      "hours": r["hours"], "spool_uid": sp["uid"]})
+            for m in r.get("more", []):           # mehrfarbig: jede Farbe als eigener Eintrag
+                self.store.queue.append({"uid": new_uid(), "t": now_ms(), "name": r["name"], "grams": m["grams"],
+                                         "hours": 0, "spool_uid": m["spool"]["uid"]})
             self.persist()
 
     def queue_done(self):
