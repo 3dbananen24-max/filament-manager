@@ -40,7 +40,7 @@ import muster
 import advent
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.32"
+APP_VERSION = "4.33"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -57,7 +57,7 @@ DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC
 SLICER_EXT = (".gcode", ".gco", ".g", ".3mf")
 
 DEFAULT_SETTINGS = {
-    "theme": "Hell",
+    "theme": "Neon",
     "low_threshold_g": 150,
     "start_warning": True,
     "dry_days_sensitive": 30,
@@ -66,6 +66,7 @@ DEFAULT_SETTINGS = {
     "printer_watts": 120,
     "failure_markup_pct": 0,
     "watch_enabled": False,
+    "ha_books": True,             # Home Assistant zieht Drucke ab → hier nicht von selbst nachfragen
     "watch_folder": "",
     "ha_url": "http://homeassistant.local:8123",
     "ha_token": "",
@@ -104,6 +105,9 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "4.33": ["Keine doppelten Buchungen: Home Assistant zieht fertige Drucke ab, deshalb fragt das Programm nicht mehr von selbst nach",
+             "Neues Aussehen „Neon“: neongelb auf Schwarz mit dem Drucker-Ente-Logo, wie in der Handy-App (Hell und Dunkel gibt es weiterhin)",
+             "Umschaltbar unter Einstellungen → „Home Assistant zieht fertige Drucke ab“. Von Hand buchen geht weiterhin"],
     "4.32": ["Mehrfarbige Drucke: beim Buchen aus der Slicer-Datei wird jede Farbe einzeln abgezogen – mit ihren eigenen Gramm "
              "und von der passenden Spule. Vorher ging alles auf eine Spule",
              "Nutzt ein Druck nur eine von mehreren eingestellten Farben, wird jetzt die richtige Spule vorgeschlagen"],
@@ -163,6 +167,9 @@ WHATS_NEW = {
 }
 
 PALETTES = {
+    "Neon": dict(bg="#0b0c0f", card="#14161a", ink="#f3f4ea", muted="#a9aea4", acc="#eaff00", acc2="#cfe200",
+                 field="#1b1e23", head="#1b1e23", border="#2c3036", low="#3a1719", warn="#ffb84d", btn="#24282e",
+                 on_acc="#0b0c0f"),                     # wie die Handy-App (docs/index.html)
     "Hell": dict(bg="#f4f5f7", card="#ffffff", ink="#1d2128", muted="#6b7280", acc="#e4572e", acc2="#c94420",
                  field="#ffffff", head="#e9ebef", border="#cfd4dc", low="#fde8e4", warn="#b45309", btn="#e9ebef"),
     "Dunkel": dict(bg="#16181d", card="#20232a", ink="#e6e8eb", muted="#9aa1ab", acc="#ff6b3d", acc2="#e0552a",
@@ -538,6 +545,8 @@ class Store:
                     h["t"] = 0
                 h["t"] = min(h["t"], t - 1)          # alte Einträge zählen nicht doppelt
             h.setdefault("spool_uid", by_id.get(h.get("spool_id"), ""))
+        if not self.settings.get("neon_init"):      # neues Aussehen einmalig einschalten
+            self.settings["neon_init"], self.settings["theme"] = True, "Neon"
         if not self.settings.get("label_init"):     # bestehende Spulen gelten als schon beschriftet
             self.settings["label_init"] = True
             for s in self.spools:
@@ -1777,7 +1786,7 @@ class Dialog(tk.Toplevel):
         self.transient(parent)
         self.resizable(False, False)
         self.configure(bg=parent.pal["bg"])
-        dark_titlebar(self, parent.store.settings["theme"] == "Dunkel")
+        dark_titlebar(self, parent.store.settings["theme"] != "Hell")
         self.result = None
         self.body = ttk.Frame(self, padding=16)
         self.body.pack(fill="both", expand=True)
@@ -2905,7 +2914,7 @@ class App(tk.Tk):
         st.configure(".", background=p["bg"], foreground=p["ink"], font=base, bordercolor=p["border"],
                      lightcolor=p["border"], darkcolor=p["border"], troughcolor=p["bg"],
                      fieldbackground=p["field"], insertcolor=p["ink"], selectbackground=p["acc"],
-                     selectforeground="#ffffff")
+                     selectforeground=p.get("on_acc", "#ffffff"))
         st.configure("TFrame", background=p["bg"])
         st.configure("Card.TFrame", background=p["card"])
         st.configure("TLabel", background=p["bg"], foreground=p["ink"])
@@ -2914,7 +2923,7 @@ class App(tk.Tk):
         st.map("TNotebook.Tab", background=[("selected", p["card"])], foreground=[("selected", p["acc"])])
         st.configure("TButton", padding=(10, 6), width=-4, background=p["btn"], foreground=p["ink"])
         st.map("TButton", background=[("active", p["border"])])
-        st.configure("Accent.TButton", background=p["acc"], foreground="#ffffff")
+        st.configure("Accent.TButton", background=p["acc"], foreground=p.get("on_acc", "#ffffff"))
         st.map("Accent.TButton", background=[("active", p["acc2"])])
         st.configure("TEntry", fieldbackground=p["field"], foreground=p["ink"])
         st.configure("TCombobox", fieldbackground=p["field"], foreground=p["ink"], background=p["btn"], arrowcolor=p["ink"])
@@ -2924,7 +2933,7 @@ class App(tk.Tk):
         st.map("TCheckbutton", background=[("active", p["bg"])])
         st.configure("TScrollbar", background=p["btn"], arrowcolor=p["ink"])
         st.configure("Treeview", rowheight=28, font=base, fieldbackground=p["card"], background=p["card"], foreground=p["ink"])
-        st.map("Treeview", background=[("selected", p["acc"])], foreground=[("selected", "#ffffff")])
+        st.map("Treeview", background=[("selected", p["acc"])], foreground=[("selected", p.get("on_acc", "#ffffff"))])
         st.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), padding=(6, 6), background=p["head"], foreground=p["ink"])
         st.map("Treeview.Heading", background=[("active", p["border"])])
         st.configure("H1.TLabel", font=("Segoe UI", 20, "bold"))
@@ -2939,9 +2948,11 @@ class App(tk.Tk):
         self.option_add("*TCombobox*Listbox.background", p["field"])
         self.option_add("*TCombobox*Listbox.foreground", p["ink"])
         self.option_add("*TCombobox*Listbox.selectBackground", p["acc"])
-        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
-        dark_titlebar(self, theme == "Dunkel")
+        self.option_add("*TCombobox*Listbox.selectForeground", p.get("on_acc", "#ffffff"))
+        dark_titlebar(self, theme != "Hell")
         if not initial:
+            if hasattr(self, "lbl_logo"):
+                self.lbl_logo.configure(image=self.theme_logo())
             for tv in (self.tv, self.htv):
                 tv.tag_configure("low", background=p["low"])
                 tv.tag_configure("empty", foreground=p["muted"])
@@ -3094,9 +3105,11 @@ class App(tk.Tk):
         self.nb.add(f, text="Lager")
         top = ttk.Frame(f)
         top.pack(fill="x")
+        self.img_logos = {"Neon": load_image("logo_neon.png")}
         self.img_logo = load_image("logo_klein.png")
         if self.img_logo:
-            ttk.Label(top, image=self.img_logo).pack(side="left", padx=(0, 12))
+            self.lbl_logo = ttk.Label(top, image=self.theme_logo())
+            self.lbl_logo.pack(side="left", padx=(0, 12))
         head_txt = ttk.Frame(top)
         head_txt.pack(side="left")
         self.lbl_summary = ttk.Label(head_txt, text="", style="H1.TLabel")
@@ -3142,6 +3155,9 @@ class App(tk.Tk):
         self.sort_key, self.sort_rev = "id", False
         ttk.Label(f, text="Rot = fast leer · Orange = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = buchen · Rechtsklick = alle Aktionen · Strg+Klick = mehrere",
                   style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
+
+    def theme_logo(self):
+        return self.img_logos.get(self.store.settings.get("theme")) or self.img_logo
 
     def place_watermark(self):
         """Logo blass im freien Bereich der Spulenliste – verschwindet, wenn die Liste voll ist."""
@@ -3432,6 +3448,11 @@ class App(tk.Tk):
         try:
             st = self.store.settings
             folder = st.get("watch_folder", "")
+            if st.get("ha_books"):                       # Home Assistant bucht schon → nichts anbieten, nur aufräumen
+                self.watch_seen, self.watch_queue = None, []
+                for path, _ in self.list_slicer_files(INBOX).values():
+                    self.finish_file(path)
+                return
             if st.get("watch_enabled") and folder and os.path.isdir(folder):
                 files = self.list_slicer_files(folder)
                 if self.watch_seen is None or self.watch_seen[0] != folder:
@@ -4056,6 +4077,8 @@ class App(tk.Tk):
         self.set_status(f"„{o['name'] or o['customer']}“ → {o['status']}")
 
     def order_finished(self, o):
+        if self.store.settings.get("ha_books"):          # der Druck wurde schon von Home Assistant abgezogen
+            return
         parts = [(self.store.by_uid(u), g) for u, g in order_parts(o)]
         parts = [(s_, g) for s_, g in parts if s_ and g > 0]
         if len(parts) > 1 and not o.get("booked"):          # mehrfarbig: alle Rollen auf einmal abbuchen
@@ -4994,7 +5017,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             b = tk.Button(grid, text=f"{d}\n{'⭐' if d in opened else ('🎁' if ok else '🔒')}", width=6, height=2,
                           font=("Segoe UI", 11, "bold"), relief="flat", cursor="hand2" if ok else "arrow",
                           bg=p["acc"] if d == t.day and t.month == 12 else p["card"],
-                          fg="#ffffff" if d == t.day and t.month == 12 else p["ink"],
+                          fg=p.get("on_acc", "#ffffff") if d == t.day and t.month == 12 else p["ink"],
                           state="normal" if ok else "disabled", command=lambda d=d: open_door(d))
             b.grid(row=i // 6, column=i % 6, padx=3, pady=3)
             buttons[d] = b
@@ -5855,6 +5878,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         ttk.Entry(wf, textvariable=self.s_vars["watch_folder"], width=44).pack(side="left")
         ttk.Button(wf, text="Wählen …", command=self.pick_folder).pack(side="left", padx=6)
         r[0] += 1
+        check("Home Assistant zieht fertige Drucke ab – hier nicht mehr nachfragen", "ha_books")
+        note("Solange der Haken an ist, bietet das Programm keine Drucke von selbst zum Buchen an.")
         check("Neue .gcode / .3mf-Dateien automatisch zum Buchen anbieten", "watch_enabled")
         note("Am besten den Ordner nehmen, in den dein Slicer exportiert (z. B. Dokumente\\3D-Druck).\n"
              "Dateien, die schon drin liegen, werden ignoriert – nur neue lösen eine Abfrage aus.")
@@ -6227,7 +6252,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         if theme_changed:
             self.apply_theme()
         self.refresh()
-        self.set_status("Einstellungen gespeichert." + (" Ordner-Wächter aktiv." if s["watch_enabled"] and s["watch_folder"] else "") + kallax_msg)
+        self.set_status("Einstellungen gespeichert." + (" Ordner-Wächter aktiv." if s["watch_enabled"] and not s.get("ha_books") and s["watch_folder"] else "") + kallax_msg)
         if kallax_msg:
             self.draw_regal()
 
@@ -6297,7 +6322,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
             sub += f" · {n_low} fast leer"
         if n_dry:
             sub += f" · {n_dry}× trocknen fällig"
-        if st.settings.get("watch_enabled") and st.settings.get("watch_folder"):
+        if st.settings.get("watch_enabled") and st.settings.get("watch_folder") and not st.settings.get("ha_books"):
             sub += " · Ordner-Wächter an"
         self.lbl_sub.config(text=sub if st.spools else "Leg mit „+ Neue Spule“ deine erste Spule an.")
 
