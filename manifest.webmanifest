@@ -1,0 +1,16 @@
+{
+  "name": "Filament-Manager · druck.ente",
+  "short_name": "Filament",
+  "description": "Filament-Lager, Verbrauch buchen und Sync mit dem PC-Programm",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f4ee",
+  "theme_color": "#1d2b4f",
+  "lang": "de",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
