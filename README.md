@@ -38,7 +38,7 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 
 - **Handy-App mit Cloud-Sync** (Lager, Verbrauch buchen, Nachwiegen, Trocknen, Eingeschweißt, neue Spulen, Barcode-Scan, Verlauf, Statistik & Auswertung) und **Widget** für den Startbildschirm (Android-App)
 
-- **Markenliste** mit über 50 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
+- **Markenliste** mit über 200 Filament-Herstellern zum Auswählen (Tippen filtert die Liste), eigene Marken werden gemerkt
 - **Merkt sich, was du oft benutzt** – neue Spulen werden mit deiner häufigsten Marke, Material, Preis, Leerspulengewicht und Lagerort vorbelegt; beim Markenwechsel passt sich der Preis an; Farbnamen bekommen automatisch ihre Farbe; Oft benutztes steht oben in den Listen
 - **Druckzeit** bequem in Stunden und Minuten
 - **Lager** mit Farbmuster, Restgramm, Füllstand, Lagerort, Suche und CSV-Export

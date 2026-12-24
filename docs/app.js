@@ -11,11 +11,33 @@ const LS = {
 
 const MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
   "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP", "Sonstiges"];
-const BRANDS = ["3DJake", "3D-Fuel", "Amazon Basics", "Amolen", "Anycubic", "Atomic Filament", "Azurefilm", "Bambu Lab",
-  "BASF Forward AM", "ColorFabb", "Creality", "Das Filament", "Devil Design", "Duramic", "Elegoo", "Eryone", "eSun", "Extrudr",
-  "Fiberlogy", "Filamentive", "Fillamentum", "Flashforge", "Formfutura", "Geeetech", "Giantarm", "Hatchbox", "iSANMATE", "Inland",
-  "Jayo", "Kexcelled", "Kingroon", "MatterHackers", "Overture", "Paramount 3D", "Polymaker", "Prusament", "Protopasta", "Qidi",
-  "R3D", "Raise3D", "Recreus", "Snapmaker", "Sovol", "Spectrum", "Sunlu", "Tinmorry", "TreeD", "Ultimaker", "Voxelab", "Ziro", "Sonstige"];
+const BRANDS = [
+  "123-3D", "22 Network", "3D Fila", "3D Lab", "3D Printing Canada", "3D-basics", "3D-Fuel", "3DE", "3DEA", "3DFOX", "3DHoJor",
+  "3DJake", "3DK Berlin", "3DO", "3DPower", "3DXTech", "4D-Lab", "Abaflex", "Aceaddity", "ACESAY", "add:north", "Alchemakes",
+  "Alzament", "Amazon Basics", "Ambrosia", "AmeLeis", "American Filament", "Amolen", "Anycubic", "Arianeplast", "Artillery",
+  "ATARAXIA ART", "Atomic Filament", "Aurapol", "Azurefilm", "Bambu Lab", "BASF Forward AM", "Bavaria Filaments", "BigRep",
+  "BIQU", "Bresser", "Buddy3D", "BuildVolume", "C-tech", "Cai Lab", "CC3D", "CHCKX", "Clas Ohlson", "Cliever", "Closin",
+  "COEX 3D", "ColorFabb", "Cookiecad", "Copymaster", "CR3D", "Creality", "Dancyn 3D Prints", "Das Filament", "Deeplee",
+  "Devil Design", "Dremel", "Duramic", "EasyPrint", "EconoFil", "Elegoo", "Eolas Prints", "EPAX", "Eryone", "eSun", "EUMAKERS",
+  "Extrudr", "F3D Filament", "Fiberlogy", "Fiberon", "FiberThree", "Filacraft", "FilaCube", "Filafarm", "Filamatrix",
+  "Filament Unger", "Filamentive", "FilamentPM", "Filamentree", "Filamentworld", "Filatech", "Filaxix", "Filazoo", "Filkemp",
+  "Fillamentum", "Flashforge", "Floreon3D", "Formfutura", "Francofil", "Fremover", "Fusion", "Geeetech", "Gembird", "Giantarm",
+  "Gizmo Dorks", "GratKit", "GST3D", "Hatchbox", "Henkel", "Hobby Lobby", "Hotfine", "iBOSS 3D", "IC3D", "IEMAI", "igus",
+  "IIID MAX", "Inland", "Insignia", "Inslogic", "Intamsys", "iSangHu", "iSANMATE", "Janbex", "Jayo", "Jessie", "Kexcelled",
+  "Kimya", "Kingroon", "KiwiFil", "L3D", "Landu", "LayerWorks Solutions", "LDO", "LineBoss Filament", "LOCYFENS", "lostboyslab",
+  "Lovoon", "Machi", "Make Market", "MarsWork", "Material 4 Print", "Matter3D Inc", "MatterHackers", "Mika3D",
+  "Mitsubishi Chemical", "Mosaic", "Nanovia", "Nebula", "Nexaforge", "NextShapes", "NinjaTek", "Nobufil", "Noctuo", "Noulei",
+  "NovaMaker", "Novtau", "NTH Grillon", "Numakers", "Overture", "OVV3D", "OWL Filament", "Panchroma", "Paramount 3D", "Patron EG",
+  "Phrozen", "Plast Spaw", "Plasty Mladeč", "Polar Filament", "Polymaker", "Precision 3D Filament", "PrimaCreator", "PrimaSelect",
+  "PrimaValue", "Print With Smile", "Print-Me", "Printed Solid", "Printy Please", "Professional LAB", "Prografen",
+  "Proteor Print", "Protopasta", "Prusament", "Purefil", "Push Plastic", "Qidi", "R3D", "Raise3D", "RatRig", "Recreus",
+  "RecyclingFabrik", "Redline Filament", "Renkforce", "Rosa3D", "RS PRO", "SainSmart", "Sakata 3D", "Siddament", "Siraya Tech",
+  "Slic3D (Jaycar)", "SMART MATERIALS 3D", "SmartPrint", "Snapmaker", "Soleyin", "SOVB 3D", "Sovol", "Spectrum", "StrongHero3D",
+  "Sunlu", "Taulman3D", "Tecbears", "Tectonic 3D", "TEQStone", "The Filament", "Tianse", "Tinmorry", "TreeD", "Ultimaker",
+  "UniTak3D", "VANYO", "Verbatim", "Voolt3D", "Voxelab", "VoxelPLA", "Winkle", "Würth", "XZN", "YooPai", "YXPOLYER", "Ziro",
+  "Zortrax", "Zyltech", "Sonstige"];
+// Namen, die auch als normale Wörter auf Etiketten stehen: beim Foto-Erkennen nicht als Marke werten
+const BRANDS_VAGUE = ["The Filament", "Fusion", "Mosaic", "Nebula"];
 const SENSITIVE = ["PETG", "TPU", "NYLON", "PA", "PC", "ASA"];
 
 // ------------------------------------------------------------------ Daten & Merge (wie Python)
@@ -787,7 +809,7 @@ function editSheet(s, preset) {
   });
   const applyVoice = (text) => {
     let t = " " + text.toLowerCase().replace(/[.,!?]/g, " ") + " ";
-    const brand = allBrands().filter((b) => t.includes(" " + b.toLowerCase() + " ")).sort((a, b) => b.length - a.length)[0];
+    const brand = allBrands().filter((b) => !BRANDS_VAGUE.includes(b) && t.includes(" " + b.toLowerCase() + " ")).sort((a, b) => b.length - a.length)[0];
     const norm = t.replace(/ p l a /g, " pla ").replace(/ pla plus /g, " pla+ ").replace(/ pe tg | pe t g | petg /g, " petg ");
     const mat = MATERIALS.filter((m) => norm.includes(" " + m.toLowerCase() + " ")).sort((a, b) => b.length - a.length)[0];
     let rest = norm;
