@@ -32,15 +32,16 @@ import subprocess
 import webbrowser
 from datetime import datetime, date
 import tkinter as tk
-from tkinter import ttk, messagebox, colorchooser, filedialog
+from tkinter import ttk, messagebox, colorchooser, filedialog, font as tkfont
 from ente import Duck, OUTFITS, unlocked_outfits
 import drucker
 import modelle
 import muster
 import advent
+import oberflaeche
 
 APP_NAME = "Filament-Manager"
-APP_VERSION = "4.34"
+APP_VERSION = "5.0"
 MATERIALS = ["PLA", "PLA+", "PLA Matte", "PLA Silk", "PLA High Speed", "PLA-CF", "PLA Holz", "PLA Glow", "PLA Marmor",
              "PETG", "PETG HF", "PETG-CF", "ABS", "ASA", "TPU", "TPU 95A", "PC", "Nylon", "PA-CF", "HIPS", "PVA", "PP",
              "Sonstiges"]
@@ -126,6 +127,11 @@ DEFAULT_MAINT = [("Düse reinigen / prüfen", 100), ("Druckbett gründlich reini
 GITHUB_REPO = "3dbananen24-max/filament-manager"
 ORDER_STATUS = ["Angebot", "Offen", "Druckt", "Fertig", "Abgeholt"]
 WHATS_NEW = {
+    "5.0": ["Neues, großes Aussehen: das Lager sieht jetzt aus wie deine Filament-Seite in Home Assistant und das Programm startet im Vollbild",
+            "Alle Bereiche stehen links im Menü. Das Regal ist jetzt direkt im Lager",
+            "Spule anklicken öffnet rechts alles dazu: Buchen, Nachwiegen, Bearbeiten … Doppelklick bucht, Rechtsklick zeigt alle Aktionen",
+            "Regal-Check: Spule für Spule durchgehen und „Stimmt“ oder „Fehlt“ anklicken",
+            "Die alte Liste gibt es weiter: im Lager auf „Mehr …“ → „Als Liste anzeigen“"],
     "4.34": ["Viel mehr Filament-Marken zur Auswahl: jetzt 225 statt 50, am PC und in der Handy-App. Deine meistbenutzten stehen weiter oben"],
     "4.33": ["Keine doppelten Buchungen: Home Assistant zieht fertige Drucke ab, deshalb fragt das Programm nicht mehr von selbst nach",
              "Neues Aussehen „Neon“: neongelb auf Schwarz mit dem Drucker-Ente-Logo, wie in der Handy-App (Hell und Dunkel gibt es weiterhin)",
@@ -2863,18 +2869,26 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} {APP_VERSION}")
-        self.geometry("1200x720")
-        self.minsize(900, 560)
+        self.k = max(1.0, self.winfo_fpixels("1i") / 96)     # Windows-Vergrößerung (125 %, 150 % …)
+        self.geometry(f"{round(1400 * self.k)}x{round(860 * self.k)}")
+        self.minsize(round(1000 * self.k), round(620 * self.k))
+        self.gross_starten()
+        self.maler = oberflaeche.Maler()
+        self._schriften = {}
         self.store = Store(DATA_FILE)
         set_kallax(self.store.settings.get("kallax_layout", "quer"))
         self.swatches = {}
         self._mainq = queue.Queue()          # Ergebnisse aus Hintergrund-Threads → Oberfläche
         self.after(150, self._drain)
         self.set_icon()
+        if not self.store.settings.get("ui5"):               # neues Aussehen einmalig einschalten, danach frei wählbar
+            self.store.settings.update(ui5=True, theme="Neon")
         self.apply_theme(initial=True)
 
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        self.menue = oberflaeche.Menue(self)
+        self.menue.pack(side="left", fill="y")
+        self.nb = ttk.Notebook(self, style="Menue.TNotebook")
+        self.nb.pack(fill="both", expand=True)
         self.build_stock()
         self.build_regal()
         self.build_plan()
@@ -2885,6 +2899,7 @@ class App(tk.Tk):
         self.build_insights()
         self.build_calc()
         self.build_settings()
+        self.menue.fuellen()
         self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.draw_stats(), self.draw_regal()), add="+")
 
         self.status = ttk.Label(self, text=f"Daten: {DATA_FILE}", style="Status.TLabel", anchor="w")
@@ -2909,6 +2924,53 @@ class App(tk.Tk):
         self.after(4000, self.update_check)
         self.after(3500, self.whats_new)
 
+    # ---------- Neue Oberfläche
+    def gross_starten(self):
+        try:
+            if sys.platform == "win32":
+                self.state("zoomed")
+            else:
+                self.attributes("-zoomed", True)
+        except tk.TclError:
+            pass
+
+    def textbreite(self, text, schrift):
+        if schrift not in self._schriften:
+            self._schriften[schrift] = tkfont.Font(font=schrift)
+        return self._schriften[schrift].measure(text)
+
+    def kuerzen(self, text, schrift, breite):
+        """Text mit … abschneiden, wenn er nicht in die Breite passt."""
+        if self.textbreite(text, schrift) <= breite:
+            return text
+        while text and self.textbreite(text + "…", schrift) > breite:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def fm_kurz(self, s):
+        return f"{s.get('material', '')} {s.get('color_name', '')}".strip() or spool_label(s)
+
+    def advent_zeit(self):
+        return date.today().month == 12 and date.today().day <= 26
+
+    def lager_liste(self, an):
+        """Zwischen den großen Kacheln und der alten Liste umschalten."""
+        self.lager_ist_liste = an
+        if an:
+            self.lager.pack_forget()
+            self.liste.pack(fill="both", expand=True)
+        else:
+            self.liste.pack_forget()
+            self.lager.pack(fill="both", expand=True)
+            self.lager.aktualisieren()
+
+    def markiert(self):
+        """Ausgewählte Spulen – aus der Liste oder die angeklickte Kachel."""
+        if not self.lager_ist_liste:
+            s = self.lager.gewaehlt()
+            return [s] if s else []
+        return [s for s in (self.store.get(int(i)) for i in self.tv.selection()) if s]
+
     # ---------- Optik
     def set_icon(self):
         try:
@@ -2932,7 +2994,7 @@ class App(tk.Tk):
         except tk.TclError:
             pass
         self.configure(bg=p["bg"])
-        base = ("Segoe UI", 10)
+        base = ("Segoe UI", 11)
         st.configure(".", background=p["bg"], foreground=p["ink"], font=base, bordercolor=p["border"],
                      lightcolor=p["border"], darkcolor=p["border"], troughcolor=p["bg"],
                      fieldbackground=p["field"], insertcolor=p["ink"], selectbackground=p["acc"],
@@ -2941,9 +3003,12 @@ class App(tk.Tk):
         st.configure("Card.TFrame", background=p["card"])
         st.configure("TLabel", background=p["bg"], foreground=p["ink"])
         st.configure("TNotebook", background=p["bg"], borderwidth=0)
+        st.layout("Menue.TNotebook", [("Notebook.client", {"sticky": "nswe"})])
+        st.layout("Menue.TNotebook.Tab", [])                  # Reiter oben weg – dafür gibt es das Menü links
+        st.configure("Menue.TNotebook", background=p["bg"], borderwidth=0, tabmargins=0)
         st.configure("TNotebook.Tab", padding=(16, 8), font=("Segoe UI", 10, "bold"), background=p["head"], foreground=p["muted"])
         st.map("TNotebook.Tab", background=[("selected", p["card"])], foreground=[("selected", p["acc"])])
-        st.configure("TButton", padding=(10, 6), width=-4, background=p["btn"], foreground=p["ink"])
+        st.configure("TButton", padding=(9, 8), width=-4, background=p["btn"], foreground=p["ink"])
         st.map("TButton", background=[("active", p["border"])])
         st.configure("Accent.TButton", background=p["acc"], foreground=p.get("on_acc", "#ffffff"))
         st.map("Accent.TButton", background=[("active", p["acc2"])])
@@ -2954,7 +3019,8 @@ class App(tk.Tk):
         st.configure("TCheckbutton", background=p["bg"], foreground=p["ink"], indicatorbackground=p["field"])
         st.map("TCheckbutton", background=[("active", p["bg"])])
         st.configure("TScrollbar", background=p["btn"], arrowcolor=p["ink"])
-        st.configure("Treeview", rowheight=28, font=base, fieldbackground=p["card"], background=p["card"], foreground=p["ink"])
+        st.map("TScrollbar", background=[("disabled", p["bg"]), ("active", p["border"])], arrowcolor=[("disabled", p["bg"])])
+        st.configure("Treeview", rowheight=round(34 * self.k), font=base, fieldbackground=p["card"], background=p["card"], foreground=p["ink"])
         st.map("Treeview", background=[("selected", p["acc"])], foreground=[("selected", p.get("on_acc", "#ffffff"))])
         st.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), padding=(6, 6), background=p["head"], foreground=p["ink"])
         st.map("Treeview.Heading", background=[("active", p["border"])])
@@ -2979,6 +3045,8 @@ class App(tk.Tk):
                 tv.tag_configure("low", background=p["low"])
                 tv.tag_configure("empty", foreground=p["muted"])
                 tv.tag_configure("dry", foreground=p["warn"])
+            self.menue.zeigen()
+            self.lager.farben()
             self.draw_stats()
             if hasattr(self, "settings_canvas"):
                 self.settings_canvas.configure(bg=p["bg"])
@@ -3109,7 +3177,7 @@ class App(tk.Tk):
                 tv.heading(c, text=h, command=lambda c=c: self.sort_by(c))
             else:
                 tv.heading(c, text=h)
-            tv.column(c, width=w, anchor="e" if c in right else "w", stretch=c in ("notiz", "druck"))
+            tv.column(c, width=round(w * 1.2 * self.k), anchor="e" if c in right else "w", stretch=c in ("notiz", "druck"))
         sb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview)
         tv.configure(yscrollcommand=sb.set)
         tv.pack(side="left", fill="both", expand=True)
@@ -3123,8 +3191,11 @@ class App(tk.Tk):
 
     # ---------- Tab: Lager
     def build_stock(self):
-        f = ttk.Frame(self.nb, padding=12)
-        self.nb.add(f, text="Lager")
+        tab = ttk.Frame(self.nb)
+        self.nb.add(tab, text="Lager")
+        self.tab_lager = tab
+        self.lager_ist_liste = False
+        f = self.liste = ttk.Frame(tab, padding=12)            # alte Liste, über „Mehr …“ erreichbar
         top = ttk.Frame(f)
         top.pack(fill="x")
         self.img_logos = {"Neon": load_image("logo_neon.png")}
@@ -3142,7 +3213,7 @@ class App(tk.Tk):
         ttk.Button(top, text="Fehlende Etiketten", command=self.qr_missing).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="QR-Etiketten", command=lambda: self.qr_labels()).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Musterplättchen", command=self.make_swatches).pack(side="right", padx=(10, 0))
-        if date.today().month == 12 and date.today().day <= 26:
+        if self.advent_zeit():
             ttk.Button(top, text="🎄 Adventskalender", command=self.advent_dialog).pack(side="right", padx=(10, 0))
         ttk.Button(top, text="Import", command=self.import_csv).pack(side="right", padx=(10, 0))
         ttk.Entry(top, textvariable=self.search, width=22).pack(side="right")
@@ -3153,6 +3224,7 @@ class App(tk.Tk):
 
         btns = ttk.Frame(f)
         btns.pack(fill="x", pady=(0, 8))
+        ttk.Button(btns, text="← Kacheln", command=lambda: self.lager_liste(False)).pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="+ Neue Spule", style="Accent.TButton", command=self.add_spool).pack(side="left")
         ttk.Button(btns, text="Verbrauch", command=self.use_spool).pack(side="left", padx=(6, 0))
         ttk.Button(btns, text="Slicer-Datei …", command=self.use_from_file).pack(side="left", padx=6)
@@ -3177,6 +3249,8 @@ class App(tk.Tk):
         self.sort_key, self.sort_rev = "id", False
         ttk.Label(f, text="Rot = fast leer · Orange = trocknen fällig · Kursiv = eingeschweißt · Doppelklick = buchen · Rechtsklick = alle Aktionen · Strg+Klick = mehrere",
                   style="Muted.TLabel").pack(anchor="w", pady=(6, 0))
+        self.lager = oberflaeche.Lager(self, tab, sys.modules[__name__])
+        self.lager.pack(fill="both", expand=True)
 
     def theme_logo(self):
         return self.img_logos.get(self.store.settings.get("theme")) or self.img_logo
@@ -3191,7 +3265,7 @@ class App(tk.Tk):
             return
         self.wm.configure(image=img, bg=self.pal["card"])
         rows = len(self.tv.get_children())
-        free = self.tv.winfo_height() - 34 - rows * 28
+        free = self.tv.winfo_height() - 34 - rows * round(34 * self.k)
         if free < img.height() + 24:                       # wenig Platz → halbe Größe
             key = (self.store.settings.get("theme", "Hell"), "klein")
             if key not in self.wm_imgs:
@@ -3209,6 +3283,8 @@ class App(tk.Tk):
         self.refresh()
 
     def current(self):
+        if not self.lager_ist_liste:
+            return self.lager.gewaehlt()
         sel = self.tv.selection()
         return self.store.get(int(sel[0])) if sel else None
 
@@ -3278,7 +3354,7 @@ class App(tk.Tk):
             self.persist()
 
     def toggle_sealed(self):
-        sel = [self.store.get(int(i)) for i in self.tv.selection()]
+        sel = self.markiert()
         sel = [s for s in sel if s]
         if not sel:
             messagebox.showinfo(APP_NAME, "Bitte zuerst eine oder mehrere Spulen auswählen (Strg/Shift + Klick).")
@@ -4835,7 +4911,11 @@ class App(tk.Tk):
         if row:
             if row not in self.tv.selection():
                 self.tv.selection_set(row)
-            s = self.current()
+            self.spool_menu(e.x_root, e.y_root)
+
+    def spool_menu(self, x, y):
+        s = self.current()
+        if s:
             m = tk.Menu(self, tearoff=0)
             m.add_command(label="Verbrauch buchen", command=self.use_spool)
             m.add_command(label="Nachwiegen", command=self.weigh_spool)
@@ -4856,7 +4936,7 @@ class App(tk.Tk):
             m.add_command(label="Bearbeiten", command=self.edit_spool)
             m.add_command(label="Duplizieren", command=self.dup_spool)
             m.add_command(label="Löschen", command=self.del_spool)
-            m.tk_popup(e.x_root, e.y_root)
+            m.tk_popup(x, y)
 
     def arrived(self, s):
         s["ordered"], s["added"] = False, today()
@@ -4906,9 +4986,9 @@ class App(tk.Tk):
 
     def show_in_regal(self, s):
         self.rg_sel = s.get("fach") or None
-        self.rg_q.set(s.get("color_name") or "")
-        self.nb.select(self.tab_regal)
-        self.draw_regal()
+        self.nb.select(self.tab_lager)
+        self.lager_liste(False)
+        self.lager.zeige_fach(s)
 
     def qr_missing(self):
         spools = sorted([s for s in self.store.spools if not s.get("label_printed") and s.get("remaining_g", 0) > 0
@@ -4920,7 +5000,7 @@ class App(tk.Tk):
 
     def qr_labels(self, spools=None):
         if not spools:
-            sel = [self.store.get(int(i)) for i in self.tv.selection()]
+            sel = self.markiert()
             spools = [s for s in sel if s] or sorted(self.store.spools, key=lambda s: s["id"])
         if not spools:
             return
@@ -4948,7 +5028,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
 
     def make_swatches(self):
         """Pro ausgewählter Spule (oder für alle) ein Musterplättchen als STL zum Drucken."""
-        sel = [self.store.get(int(i)) for i in self.tv.selection()]
+        sel = self.markiert()
         spools = [s for s in sel if s]
         if not spools:
             if not self.store.spools:
@@ -4980,7 +5060,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         if not advent.is_advent(t) or t.day in self.advent_opened():
             return
         try:
-            self.duck.say(f"Quak! Türchen {t.day} im Adventskalender ist bereit. Klick oben im Lager auf „🎄 Adventskalender“!", 9)
+            self.duck.say(f"Quak! Türchen {t.day} im Adventskalender ist bereit. Klick im Lager auf „Mehr …“ und dann auf „🎄 Adventskalender“!", 9)
         except Exception:
             pass
 
@@ -5778,7 +5858,7 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         self.s_kallax.grid(row=r[0], column=1, sticky="w")
         r[0] += 1
         entry("Spulen pro Kallax-Fach", "fach_capacity")
-        note("Einzelne Fächer abschalten (ausgegraut): im Reiter „Regal“ Fach anklicken → „Fach abschalten“.")
+        note("Einzelne Fächer abschalten (ausgegraut): im Lager Fach anklicken → „Fach abschalten“.")
         check("Beim Start warnen (fast leer / trocknen fällig)", "start_warning")
         entry("Trocknen nach … Tagen (PETG, TPU, Nylon, PC, ASA)", "dry_days_sensitive")
         entry("Trocknen nach … Tagen (PLA, ABS & Rest)", "dry_days_normal")
@@ -6347,6 +6427,8 @@ border:1px dashed #bbb;padding:2mm;margin:0 2mm 2mm 0;box-sizing:border-box;vert
         if st.settings.get("watch_enabled") and st.settings.get("watch_folder") and not st.settings.get("ha_books"):
             sub += " · Ordner-Wächter an"
         self.lbl_sub.config(text=sub if st.spools else "Leg mit „+ Neue Spule“ deine erste Spule an.")
+
+        self.lager.aktualisieren()
 
         labels = ["Alle Spulen"] + [spool_label(x) for x in sorted(st.spools, key=lambda x: x["id"])]
         self.h_filter["values"] = labels

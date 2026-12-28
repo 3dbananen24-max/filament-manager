@@ -1,0 +1,47 @@
+name: Testversion bauen
+
+on:
+  push:
+    branches: [neue-oberflaeche]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PyInstaller installieren
+        run: |
+          python -m pip install --upgrade pip pyinstaller edge-tts pillow
+          python -m pip install --no-deps anycubic-cloud-mcp==0.2.6
+          python -m pip install aiohttp aiofiles "cryptography>=42.0.5" "paho-mqtt>=2.1.0" bcrypt
+
+      - name: EXE bauen
+        run: python -m PyInstaller --onefile --windowed --icon filament.ico --add-data "assets;assets" --hidden-import edge_tts --collect-all edge_tts --collect-data certifi --collect-all anycubic_cloud_api --hidden-import drucker --name Filament-Manager filament_manager.py
+
+      - name: Version auslesen
+        id: ver
+        shell: bash
+        run: echo "v=$(grep -m1 'APP_VERSION = ' filament_manager.py | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Testversion bereitstellen (Vorabversion, kein automatisches Update)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp dist/Filament-Manager.exe Filament-Manager-Test.exe
+          if gh release view test >/dev/null 2>&1; then
+            gh release upload test Filament-Manager-Test.exe --clobber
+          else
+            gh release create test Filament-Manager-Test.exe --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Testversion ${{ steps.ver.outputs.v }} (neues Aussehen)" \
+              --notes "Zum Ausprobieren. Vorher den normalen Filament-Manager schließen: beide benutzen dieselben Daten."
+          fi

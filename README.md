@@ -20,6 +20,7 @@ Installer und EXE werden bei jeder Änderung automatisch von GitHub gebaut (sieh
 
 ## Funktionen
 
+- **Großes neues Aussehen (ab 5.0)**: Menü links, Lager mit Kacheln wie die Lager-Seite in Home Assistant, Regal und Drucker-Fächer direkt dabei, Regal-Check; laufender Druck und ACE-Feuchte aus Home Assistant (Adresse und Token unter *Einstellungen*)
 - **Kosten je Druck** aus Material, Strom und **Maschinenzeit** (Kaufpreis ÷ Nutzungsdauer), **Spülabfall** bei Farbwechseln (ACE Pro), **Projekte** (mehrere Drucke bündeln, mit Gesamtkosten), **Fotos** im Verlauf, Fehldrucke mit **Grund**
 - **Lernt aus dem Nachwiegen**, wie genau der Slicer je Marke + Material ist, und rechnet danach genauer
 - **Offen-Dauer je Material** (z. B. TPU 14 Tage, Nylon/PC 7), **Barcode (EAN)** merken, **Daten aus Produkt-Link** übernehmen, **Bewertung** mit Sternen, **zweifarbige Spulen**, **Fehlende Etiketten** drucken
